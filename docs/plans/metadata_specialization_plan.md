@@ -74,7 +74,7 @@
 
 ## 3. Верификация и тесты (`tests/data/`)
 
-1. Обновить модульные тесты в [`tests/data/test_metadata_collector.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/tests/data/test_metadata_collector.py) и [`tests/data/test_hdf5_storage_and_metadata.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/tests/data/test_hdf5_storage_and_metadata.py):
+1. Обновить модульные тесты в [`tests/data/test_metadata_collector.py`](../../tests/data/test_metadata_collector.py) и [`tests/data/test_hdf5_storage_and_metadata.py`](../../tests/data/test_hdf5_storage_and_metadata.py):
    * Проверить, что для `CustomSweep` в `metadata/gantry` и `metadata/protocol` отсутствуют ключи `orbit_radius`, `angular_step`, `rotation_direction`.
    * Проверить, что для `StepAndShoot` без заданного `radius` ключ `orbit_radius` не создается, а при заданном — равен точному значению в мм.
    * Проверить отсутствие дубликатов `pose_matrix_GammaCamera_N` и `crystal_dimensions_GammaCamera_N`.

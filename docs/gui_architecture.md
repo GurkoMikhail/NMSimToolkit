@@ -6,7 +6,7 @@
 
 ## 1. Базовые архитектурные принципы
 
-Интерфейс спроектирован на базе паттерна **MVVM (Model-View-ViewModel)** с применением выделенных медиаторов сессий ([`SceneViewportController`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/controllers/viewport_controller.py) и [`OrchestratorSession`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/controllers/orchestrator_session.py)).
+Интерфейс спроектирован на базе паттерна **MVVM (Model-View-ViewModel)** с применением выделенных медиаторов сессий ([`SceneViewportController`](../gui/controllers/viewport_controller.py) и [`OrchestratorSession`](../gui/controllers/orchestrator_session.py)).
 
 ### Фундаментальные правила архитектуры:
 1. **Абсолютная изоляция расчетного ядра (`core/`):**
@@ -114,7 +114,7 @@ flowchart LR
 
 ### Поля буферизации: `simulation_manager.buffer_capacity` и `data_manager.buffer_size`
 * **`simulation_manager.buffer_capacity`** (`Optional[int]`, элементы; `None` → `particles_number`) — ёмкость каналов телеметрии `SimulationManager`. Всегда не меньше `particles_number`: ограничение поддерживают `GuiSimulationSettings.update` и диалог `SimulationSettingsDialog` (флажок «Авто» + поле, минимум которого следует за числом частиц).
-* **`data_manager.buffer_size`** (байты в `DataManagerViewModel.buffer_size`; в YAML и в инспекторе — строка с единицей, по умолчанию `3 MiB`) — объём выходного буфера записи на группу датасетов. Определяет размер чанка HDF5 и порог сброса: данные появляются в файле порциями и дописываются в `finalize()`. Ввод в `DataManagerInspectorSection` проверяется через `data_size_validator`; при ошибке значение откатывается к текущему состоянию модели и показывается подсказка. Форматирование — `format_data_size` ([`core/config/units.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/config/units.py)).
+* **`data_manager.buffer_size`** (байты в `DataManagerViewModel.buffer_size`; в YAML и в инспекторе — строка с единицей, по умолчанию `3 MiB`) — объём выходного буфера записи на группу датасетов. Определяет размер чанка HDF5 и порог сброса: данные появляются в файле порциями и дописываются в `finalize()`. Ввод в `DataManagerInspectorSection` проверяется через `data_size_validator`; при ошибке значение откатывается к текущему состоянию модели и показывается подсказка. Форматирование — `format_data_size` ([`core/config/units.py`](../core/config/units.py)).
 
 ### Физическая модель ОФЭКТ: отказ от `views_number` в пользу `steps`
 * Первичным кинематическим параметром протокола ОФЭКТ является **`steps`** (число дискретных угловых шагов поворота штатива гантри).
@@ -127,7 +127,7 @@ flowchart LR
 
 ## 4. Подсистема интерактивного 3D-манипулирования (UE-Style Gizmo)
 
-Для манипулирования объектами сцены в 3D-пространстве реализован манипулятор трансформаций ([`TransformGizmo`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/viewport_3d/transform_gizmo.py)) по стандартам современных CAD и игровых движков (Unreal Engine).
+Для манипулирования объектами сцены в 3D-пространстве реализован манипулятор трансформаций ([`TransformGizmo`](../gui/viewport_3d/transform_gizmo.py)) по стандартам современных CAD и игровых движков (Unreal Engine).
 
 ### 4.1. Режимы работы и горячие клавиши:
 * **`W` — Translation (Перемещение):**
@@ -136,7 +136,7 @@ flowchart LR
 * **`E` — Rotation (Вращение):**
   * 3 круговых тора вокруг координатных осей.
 * **`R` — Scale / Extents (Масштабирование габаритов):**
-  * 3 осевых кубических манипулятора для изменения физических размеров объемов ([`Volume.size`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/volumes.py)).
+  * 3 осевых кубических манипулятора для изменения физических размеров объемов ([`Volume.size`](../core/geometry/volumes.py)).
 
 ```mermaid
 stateDiagram-v2
@@ -180,7 +180,7 @@ stateDiagram-v2
 ## 5. Двухуровневая пауза и пошаговый расчет (Global vs Focused Worker)
 
 ### 5.1. Архитектурный принцип изоляции ядра
-Расчетное ядро ([`core/transport/simulation_managers.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/transport/simulation_managers.py)) содержит ровно **одно событие управления** (`_pause_event: Event`), используемое в цикле инжекции и переноса частиц:
+Расчетное ядро ([`core/transport/simulation_managers.py`](../core/transport/simulation_managers.py)) содержит ровно **одно событие управления** (`_pause_event: Event`), используемое в цикле инжекции и переноса частиц:
 
 ```python
 # Чистый цикл ядра (core/transport/simulation_managers.py):
@@ -194,7 +194,7 @@ while not self._stop_event.is_set():
     self.next_step()
 ```
 
-Вся логика разделения на **глобальную** и **локальную** паузу реализуется строго на уровне GUI-контроллера сессии ([`OrchestratorSession`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/controllers/orchestrator_session.py)):
+Вся логика разделения на **глобальную** и **локальную** паузу реализуется строго на уровне GUI-контроллера сессии ([`OrchestratorSession`](../gui/controllers/orchestrator_session.py)):
 
 ```mermaid
 sequenceDiagram
@@ -223,7 +223,7 @@ sequenceDiagram
 ```
 
 ### 5.2. Управление событиями в GUI:
-* При запуске сессии контроллер [`OrchestratorSession`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/controllers/orchestrator_session.py) выделяет через `multiprocessing.Manager`:
+* При запуске сессии контроллер [`OrchestratorSession`](../gui/controllers/orchestrator_session.py) выделяет через `multiprocessing.Manager`:
   * `global_pause_event`: управляет всеми фоновыми процессами.
   * `focused_pause_event` и `step_trigger`: передаются воркеру с индексом `focused_job_index`.
 * **«Глобальная пауза»:** Замораживает весь пул (0% CPU).
@@ -256,8 +256,8 @@ sequenceDiagram
    * Редактирование в `PropertyInspector` или перетаскивание через `TransformGizmo` модифицирует `NodeViewModel.local_matrix`.
    * `SceneViewportController` перехватывает сигнал и вызывает `update_actor_transform`, меняя матрицу актора напрямую в VTK. Полигональная сетка не пересоздается.
 4. **Защита FPS графического интерфейса:**
-   * Троттлинг отрисовки треков в [`TrackRenderer`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/viewport_3d/track_renderer.py) (`min_render_interval = 0.05 с`).
-   * Троттлинг 3D-карты дозы в [`DoseVolumeRenderer`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/viewport_3d/dose_volume_renderer.py) (`min_render_interval = 0.15 с`).
+   * Троттлинг отрисовки треков в [`TrackRenderer`](../gui/viewport_3d/track_renderer.py) (`min_render_interval = 0.05 с`).
+   * Троттлинг 3D-карты дозы в [`DoseVolumeRenderer`](../gui/viewport_3d/dose_volume_renderer.py) (`min_render_interval = 0.15 с`).
    * In-place мутация ячеечных массивов `cell_data` в `vtkImageData` (`dimensions = (Nx + 1, Ny + 1, Nz + 1)`) без сброса камеры (`reset_camera=False`).
 5. **Доменное тестирование подсистемы GUI (`tests/`):**
    * Все тесты графического интерфейса распределены по профильным доменным пакетам: `tests/viewmodels/`, `tests/viewport_3d/`, `tests/views/` и `tests/controllers/`.

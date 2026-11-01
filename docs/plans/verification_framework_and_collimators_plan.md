@@ -2,7 +2,7 @@
 
 ## 1. Контекст и архитектурное назначение
 
-Настоящий документ задает архитектуру расширяемой подсистемы верификации, валидации и профилирования производительности (`verification/`) программного комплекса **NMSimToolkit**, а также детальную программу экспериментов первой очереди — верификацию детерминированного коллиматора [`DirectParallelCollimator`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/direct_collimators.py) относительно эталонного [`ParametricParallelCollimator`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/parametric_collimators.py) и аналитической теории Ангера на линейке коллиматоров **GE Healthcare (LEHR, LEUHR, MEGP, HEGP)**.
+Настоящий документ задает архитектуру расширяемой подсистемы верификации, валидации и профилирования производительности (`verification/`) программного комплекса **NMSimToolkit**, а также детальную программу экспериментов первой очереди — верификацию детерминированного коллиматора [`DirectParallelCollimator`](../../core/geometry/direct_collimators.py) относительно эталонного [`ParametricParallelCollimator`](../../core/geometry/parametric_collimators.py) и аналитической теории Ангера на линейке коллиматоров **GE Healthcare (LEHR, LEUHR, MEGP, HEGP)**.
 
 ### Ключевые принципы фреймворка `verification/`:
 1. **Изоляция от быстрых unit-тестов (`tests/`):**
@@ -66,7 +66,7 @@ verification/
 Для чистой верификации коллиматора из сцены исключаются стеклянная подложка (`Glass_backend`), внешний свинцовый кожух (`Casing`) и эффекты толщины кристалла (параллакс глубины взаимодействия DOI и многократное рассеяние внутри детектора):
 * Сцена состоит исключительно из мирового объема (`Vacuum` / `Air`), точечного источника (`PointSource` или `ConePointSource`), исследуемого коллиматора (`ParametricParallelCollimator` или `DirectParallelCollimator`) и плоскости регистрации (`ScoringVolume`), расположенной вплотную за выходным торцом коллиматора ($z = z_{\text{exit}}$).
 * **Точная проекция на выходную плоскость коллиматора ($z = z_{\text{exit}}$):**
-  По данным [`HistoryAssemblerHandler`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/data/data_handlers.py) для каждой частицы, достигшей регистратора, известна её последняя точка и вектор направления перед входом в регистратор $(\mathbf{r}_{\text{last}}, \mathbf{d}_{\text{last}})$:
+  По данным [`HistoryAssemblerHandler`](../../core/data/data_handlers.py) для каждой частицы, достигшей регистратора, известна её последняя точка и вектор направления перед входом в регистратор $(\mathbf{r}_{\text{last}}, \mathbf{d}_{\text{last}})$:
   - если частица не взаимодействовала в коллиматоре — это $(\mathbf{r}_0, \mathbf{d}_0)$ из `initial_states`;
   - если частица рассеялась в коллиматоре — это координата и направление `global_direction` последнего акта рассеяния в свинце коллиматора из `interactions/Simulation_volume`.
   Координата пересечения с выходной плоскостью коллиматора вычисляется аналитически без погрешности глубины взаимодействия:
@@ -89,7 +89,7 @@ verification/
 ## 5. Детальная программа экспериментов (`verification/collimators/`)
 
 ### Эксперимент 1: Детерминированный аудит геометрии и оптической толщины (`exp01_ray_optical_depth.py`)
-* **Цель:** До запуска стохастического Монте-Карло доказать эквивалентность геометрии [`PeriodicHexPrism`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/geometries.py) + [`_hex_prism_intersect`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/geometry_kernels.py) и параметрической `cfunc`-решетки [`ParametricParallelCollimator`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/geometry/parametric_collimators.py).
+* **Цель:** До запуска стохастического Монте-Карло доказать эквивалентность геометрии [`PeriodicHexPrism`](../../core/geometry/geometries.py) + [`_hex_prism_intersect`](../../core/geometry/geometry_kernels.py) и параметрической `cfunc`-решетки [`ParametricParallelCollimator`](../../core/geometry/parametric_collimators.py).
 * **Методика:**
   1. 2D-сетка из $500 \times 500$ точек в поперечном сечении: сверка идентификации материала (`Pb` vs `Vacuum`/`Air`).
   2. Веер из $10^5$ лучей (включая наклонные углы, лучи через вершины шестиугольников и границы ячеек Вороного): подсчет суммарной геометрической длины пути в свинце $L_{\text{Pb}} = \sum \Delta s_{\text{Pb}}$ при пошаговой навигации `_trace_single_ray` в `DirectParallelCollimator` против аналитического/мелкошагового интегрирования по `cfunc` в `ParametricParallelCollimator`.

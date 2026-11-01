@@ -15,7 +15,7 @@
 
 1. **Единый детерминированный генератор случайных чисел (`self.rng` / `self.rng_ctx`):**
    * В `SimulationManager` используется единый генератор `self.rng` и его контекст `self.rng_ctx = RNGContext.from_numpy_rng(self.rng)` на весь поток симуляции:
-     * `self.rng_ctx` передается и в `@njit`-ядро пуассоновской инжекции первичных частиц [`inject_poisson_sources_kernel`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/source/source_kernels.py), и в `ParticlePropagator.step` / физические процессы (`PhotoelectricEffect`, `ComptonScattering`, `CoherentScattering`).
+     * `self.rng_ctx` передается и в `@njit`-ядро пуассоновской инжекции первичных частиц [`inject_poisson_sources_kernel`](../../core/source/source_kernels.py), и в `ParticlePropagator.step` / физические процессы (`PhotoelectricEffect`, `ComptonScattering`, `CoherentScattering`).
    * Благодаря проверке наличия свободного слота в `ParticleBank` **до** генерации кандидата распада последовательность рожденных частиц (`InitialState`) на прямом цикле инжекции побитово не зависит от размера батча (`batch_capacity`).
 
 2. **Пуассоновский поток распадов (прореживание Льюиса–Шедлера) и точная обрезка по `stop_time`:**

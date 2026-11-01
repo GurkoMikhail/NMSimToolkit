@@ -24,7 +24,7 @@
 
 ## 2. Архитектура ядра и протоколов (Core & Sweep)
 
-### 2.1. Контракт `StepAndShootProtocolConfig` ([core/config/models.py](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/config/models.py))
+### 2.1. Контракт `StepAndShootProtocolConfig` ([core/config/models.py](../../core/config/models.py))
 * Полное исключение геометрических параметров камер (`gamma_cameras`, `head_angles`). Геометрия детекторов определяется исключительно структурой графа сцены (`GantryNode -> GammaCameraNode`).
 * Параметр количества шагов: строго **`steps: int = Field(ge=1)`** (число ракурсов не зависит от детекторов).
 * Переменный радиус орбиты: **`radius: Optional[Union[LengthConfig, List[LengthConfig]]] = None`** (поддержка контурных орбит Body Contour).
@@ -55,7 +55,7 @@ AnyProtocolConfig = Annotated[
 ]
 ```
 
-### 2.2. Генератор матрицы задач ([core/config/sweep_compiler.py](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/config/sweep_compiler.py))
+### 2.2. Генератор матрицы задач ([core/config/sweep_compiler.py](../../core/config/sweep_compiler.py))
 * `SweepCompiler.compile_protocol(protocol)`:
   - Формирует `zipped_variables`:
     - `gantry_angle`: список углов `np.linspace(start, end, steps, endpoint=endpoint)`.

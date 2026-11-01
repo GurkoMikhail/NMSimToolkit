@@ -480,7 +480,7 @@
           "percent_of_total": 0.048218165382713514
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Parametric_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W1_PointSource_Parametric_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W1_PointSource_Parametric",
         "collimator_kind": "parametric",
@@ -492,8 +492,8 @@
         "data_queue_get_wait_time": 0.045930200000000004,
         "data_active_work_time": 0.04023299997236132,
         "tail_drain_lag": 0.04593430005479604,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Parametric_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Parametric_data_thread.prof",
+        "sim_prof_path": "stats\\W1_PointSource_Parametric_sim_thread.prof",
+        "data_prof_path": "stats\\W1_PointSource_Parametric_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653
@@ -920,7 +920,7 @@
           "percent_of_total": 0.001307943138681211
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Direct_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W1_PointSource_Direct_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W1_PointSource_Direct",
         "collimator_kind": "direct",
@@ -932,8 +932,8 @@
         "data_queue_get_wait_time": 0.053999000000000005,
         "data_active_work_time": 0.06385969998857378,
         "tail_drain_lag": 0.04907479998655617,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Direct_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W1_PointSource_Direct_data_thread.prof",
+        "sim_prof_path": "stats\\W1_PointSource_Direct_sim_thread.prof",
+        "data_prof_path": "stats\\W1_PointSource_Direct_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653
@@ -1360,7 +1360,7 @@
           "percent_of_total": 0.14307854501994355
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Parametric_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W2_NEMA_Tb161_Parametric_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W2_NEMA_Tb161_Parametric",
         "collimator_kind": "parametric",
@@ -1372,8 +1372,8 @@
         "data_queue_get_wait_time": 0.07899700000000001,
         "data_active_work_time": 0.04714030004522948,
         "tail_drain_lag": 0.051826799986884,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Parametric_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Parametric_data_thread.prof",
+        "sim_prof_path": "stats\\W2_NEMA_Tb161_Parametric_sim_thread.prof",
+        "data_prof_path": "stats\\W2_NEMA_Tb161_Parametric_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653
@@ -1800,7 +1800,7 @@
           "percent_of_total": 0.15932827863082236
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Direct_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W2_NEMA_Tb161_Direct_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W2_NEMA_Tb161_Direct",
         "collimator_kind": "direct",
@@ -1812,8 +1812,8 @@
         "data_queue_get_wait_time": 0.0863362,
         "data_active_work_time": 0.07384420000926703,
         "tail_drain_lag": 0.06807339994702488,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Direct_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W2_NEMA_Tb161_Direct_data_thread.prof",
+        "sim_prof_path": "stats\\W2_NEMA_Tb161_Direct_sim_thread.prof",
+        "data_prof_path": "stats\\W2_NEMA_Tb161_Direct_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653
@@ -2240,7 +2240,7 @@
           "percent_of_total": 0.055564875732361095
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Parametric_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W3_Heart_Tc99m_Parametric_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W3_Heart_Tc99m_Parametric",
         "collimator_kind": "parametric",
@@ -2252,8 +2252,8 @@
         "data_queue_get_wait_time": 0.11229720000000001,
         "data_active_work_time": 0.07695799997719674,
         "tail_drain_lag": 0.07779820007272065,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Parametric_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Parametric_data_thread.prof",
+        "sim_prof_path": "stats\\W3_Heart_Tc99m_Parametric_sim_thread.prof",
+        "data_prof_path": "stats\\W3_Heart_Tc99m_Parametric_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653
@@ -2680,7 +2680,7 @@
           "percent_of_total": 0.001506246739952079
         }
       ],
-      "end_to_end_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Direct_end_to_end.prof",
+      "end_to_end_prof_path": "stats\\W3_Heart_Tc99m_Direct_end_to_end.prof",
       "dual_thread_metrics": {
         "workload_id": "W3_Heart_Tc99m_Direct",
         "collimator_kind": "direct",
@@ -2692,8 +2692,8 @@
         "data_queue_get_wait_time": 0.1187402,
         "data_active_work_time": 0.0740575999439463,
         "tail_drain_lag": 0.05729180003982037,
-        "sim_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Direct_sim_thread.prof",
-        "data_prof_path": "D:\\Python Projects\\NMSimToolkit-Refactor\\stats\\W3_Heart_Tc99m_Direct_data_thread.prof",
+        "sim_prof_path": "stats\\W3_Heart_Tc99m_Direct_sim_thread.prof",
+        "data_prof_path": "stats\\W3_Heart_Tc99m_Direct_data_thread.prof",
         "propagator_cold_compile_time": 1.6204002000158653
       },
       "propagator_cold_compile_time": 1.6204002000158653

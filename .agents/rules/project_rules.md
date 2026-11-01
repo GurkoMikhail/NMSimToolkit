@@ -39,7 +39,7 @@ trigger: always_on
 
 3. **[03. Процессы разработки, окружение и документация (`03_dev_workflow.md`)](03_dev_workflow.md)**
    * Окружение строго в `.venv` и доменная гигиена тестов в `tests/`;
-   * Ведение архитектурного бэклога в [`docs/architecture_backlog.md`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/docs/architecture_backlog.md);
+   * Ведение архитектурного бэклога в [`docs/architecture_backlog.md`](../../docs/architecture_backlog.md);
    * Консолидированная структура каталога `docs/` и изоляция планов в `docs/plans/`;
    * Стандарты Result-Oriented Git-коммитов на русском языке;
    * Актуализация `codebase-memory` и инварианты Handoff Spec.

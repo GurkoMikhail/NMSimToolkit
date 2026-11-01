@@ -1,6 +1,6 @@
 # План доработок: точные сечения с $\mathcal{O}(1)$ поиском, выбор элемента-мишени и генерация первичных частиц
 
-Документ детализирует реализацию пунктов 14, 15, 24.1, 26, 27 и 28 архитектурного бэклога [`docs/architecture_backlog.md`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/docs/architecture_backlog.md).
+Документ детализирует реализацию пунктов 14, 15, 24.1, 26, 27 и 28 архитектурного бэклога [`docs/architecture_backlog.md`](../architecture_backlog.md).
 
 ---
 
@@ -12,12 +12,12 @@
 | :--- | :--- | :--- |
 | Сетка в текущей HDF5-таблице искусственно раздута: линейный шаг `1 кэВ` в `1–1000 кэВ`, `22–51 кэВ` в `1–10 МэВ`, верхняя граница `10 МэВ`, `~1110–1130` узлов на элемент | `tables/NIST XCOM Elements MAC.h5` | Переход на родную стандартную сетку NIST XCOM (`46` базовых регулярных узлов + пары узлов краев поглощения, всего `46–76` узлов на элемент) с log-log интерполяцией сокращает объем таблиц в ~15 раз без потери точности |
 | Края поглощения не представлены парами узлов (Pb K: скачок `×4.6` размазан на `88–89 кэВ`; Pb L3: значение над краем отсутствует) | там же | Точность на краях ограничена данными; требуется перегенерация таблиц с парами узлов краев (Фаза 1) |
-| Сдвиг дублей на `-1 эВ` в `AttenuationDataBase._add_material` не срабатывает | [`attenuation_database.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/materials/attenuation_database.py#L82-L84) | Мертвый код, удаляется |
-| `Process._energy_range = [1 кэВ, 20 МэВ]` при данных до `10 МэВ` | [`processes.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/processes.py#L48) | Молчаливая экстраполяция константой выше `10 МэВ` |
-| Элемент-мишень выбирается по массовой доле во всех процессах (включая уже зависящие от $Z$ модели $S(x, Z)$ в `g4compton.py` и $F(x, Z)$ в `g4coherent.py`) | [`_sample_Z_scalar`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/processes_kernels.py#L82-L104) | ~15% неверных $Z$ для фотоэффекта в NaI и искажение угловых распределений рассеяния в сложных средах (Фаза 2) |
-| Таблица эмиссии источника уже разреженная; `meshgrid` только при инициализации | [`Source._generate_emission_table`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/source/sources.py#L186-L211) | Оптимизация инициализации исключена из скоупа |
-| `rng.choice(..., p=...)` пересчитывает CDF длины $K$ на каждом вызове | [`Source.generate_position`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/source/sources.py#L252-L260) | Главная горячая цена источника (Фаза 4) |
-| Время эмиссии разыгрывается внутри окна батча | [`Source.generate_emission_time`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/source/sources.py#L262-L273) | Поток зависит от разбиения на батчи (Фаза 5) |
+| Сдвиг дублей на `-1 эВ` в `AttenuationDataBase._add_material` не срабатывает | [`attenuation_database.py`](../../core/materials/attenuation_database.py#L82-L84) | Мертвый код, удаляется |
+| `Process._energy_range = [1 кэВ, 20 МэВ]` при данных до `10 МэВ` | [`processes.py`](../../core/physics/processes.py#L48) | Молчаливая экстраполяция константой выше `10 МэВ` |
+| Элемент-мишень выбирается по массовой доле во всех процессах (включая уже зависящие от $Z$ модели $S(x, Z)$ в `g4compton.py` и $F(x, Z)$ в `g4coherent.py`) | [`_sample_Z_scalar`](../../core/physics/processes_kernels.py#L82-L104) | ~15% неверных $Z$ для фотоэффекта в NaI и искажение угловых распределений рассеяния в сложных средах (Фаза 2) |
+| Таблица эмиссии источника уже разреженная; `meshgrid` только при инициализации | [`Source._generate_emission_table`](../../core/source/sources.py#L186-L211) | Оптимизация инициализации исключена из скоупа |
+| `rng.choice(..., p=...)` пересчитывает CDF длины $K$ на каждом вызове | [`Source.generate_position`](../../core/source/sources.py#L252-L260) | Главная горячая цена источника (Фаза 4) |
+| Время эмиссии разыгрывается внутри окна батча | [`Source.generate_emission_time`](../../core/source/sources.py#L262-L273) | Поток зависит от разбиения на батчи (Фаза 5) |
 
 ### 0.2. Принятые решения
 
@@ -55,7 +55,7 @@ flowchart LR
 1. Прогнать `verification/profiling/micro_benchmarks.py` (`M1`, `M3`), `step_profiler.py` (фазы `P2_source_injection`, `P5_woodcock_transport`) и `transport_telemetry.py` на `W1–W3`; дополнить `M1` сравнением линейной и кусочной log-log интерполяции (`math.exp`) на компактной сетке NIST (`~70` узлов) с двухуровневым лог-индексом против текущего `np.searchsorted` на сетке `~1130` узлов; сохранить отчет в `verification/reports/profiling/`.
 2. Снять пофазные дельты `psutil.Process().num_page_faults()` на стационарной фазе `W2`/`W3` (база для критерия Zero-Allocation инжектора).
 3. Инвентаризация через `codebase-memory`:
-   * прямые потребители `AttenuationDataBase`, `AttenuationFunction` и вызовов `np.interp` по энергетической сетке материалов (включая [`gui/viewport_3d/material_palette.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/gui/viewport_3d/material_palette.py) и [`verification/common/presets.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/verification/common/presets.py));
+   * прямые потребители `AttenuationDataBase`, `AttenuationFunction` и вызовов `np.interp` по энергетической сетке материалов (включая [`gui/viewport_3d/material_palette.py`](../../gui/viewport_3d/material_palette.py) и [`verification/common/presets.py`](../../verification/common/presets.py));
    * потребители `ElementCSR.element_fraction`, `InteractionBuffer.Z` и точки маппинга индексов процессов (`Process.process_id` против индекса столбца `process_col_idx` в `PhysicsCompiler` / `ParticlePropagator`);
    * вызывающие `Source.generate_position`, `generate_direction`, `generate_energy`, `generate_emission_time`, `Source.rng`, `Source.emission_table` (включая `gui/` и `verification/`);
    * владельцы генераторов ГСЧ в `SimulationManager` / `simulation_worker` и состав состояния досчета (`final_rng_state`, `particle_id_end`, `inspect_resume_state`);
@@ -85,8 +85,8 @@ flowchart LR
 * Удаление мертвого кода со сдвигом `-1 эВ`.
 
 ### 1.3. `AttenuationFunction` и `PhysicsCompiler`
-* [`AttenuationFunction.__init__`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/materials/attenuation_functions.py#L28-L45): обрезка по `energy_range` через `searchsorted(..., side='left')` / `side='right'` не разрывает пару узлов края; интерполяция внутри `AttenuationFunction` переводится на кусочную log-log схему между краями (при $\mu > 0$).
-* Для компиляции `MaterialBank` в [`_build_material_bank`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/physics_compiler.py#L65-L69) значения таблиц процессов брать **напрямую по индексам узлов** `attenuation_function[material]`, а не повторным вызовом интерполятора на той же сетке (совпадение энергетических сеток всех процессов проверяется явным предусловием).
+* [`AttenuationFunction.__init__`](../../core/materials/attenuation_functions.py#L28-L45): обрезка по `energy_range` через `searchsorted(..., side='left')` / `side='right'` не разрывает пару узлов края; интерполяция внутри `AttenuationFunction` переводится на кусочную log-log схему между краями (при $\mu > 0$).
+* Для компиляции `MaterialBank` в [`_build_material_bank`](../../core/physics/physics_compiler.py#L65-L69) значения таблиц процессов брать **напрямую по индексам узлов** `attenuation_function[material]`, а не повторным вызовом интерполятора на той же сетке (совпадение энергетических сеток всех процессов проверяется явным предусловием).
 * Согласование `Process._energy_range` с диапазоном таблицы; предусловие в `PhysicsCompiler.compile_scene`: все линии спектров источников внутри `[E_min, E_max]`.
 
 ### 1.4. Тесты (новый доменный каталог `tests/materials/`, зеркальный `core/materials/`; `tests/physics/`)
@@ -107,14 +107,14 @@ flowchart LR
 
 ### 2.1. Данные
 * Вычисление парциальных вкладов элементов выполнять в `PhysicsCompiler` непосредственно на финальной энергетической сетке материала в `MaterialBank` (после обрезки по `energy_range`), чтобы исключить расхождение индексов строк `row` между `AttenuationDataBase` и `AttenuationFunction`.
-* Для согласованности с log-log интерполяцией полного сечения $\mu_p(E)$ и исключения трансцендентных вызовов `exp` в цикле по элементам внутри `@njit`-ядра, в [`PhysicsBuffer`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/physics_buffer.py) / [`ElementCSR`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/physics_buffer.py#L13-L20) хранить предрассчитанные в узлах сетки парциальные/кумулятивные доли элементов $w_{p,i}(E_k) = \mu_{p,i}(E_k) / \mu_p(E_k)$ (в порядке `element_Z` материала).
+* Для согласованности с log-log интерполяцией полного сечения $\mu_p(E)$ и исключения трансцендентных вызовов `exp` в цикле по элементам внутри `@njit`-ядра, в [`PhysicsBuffer`](../../core/physics/physics_buffer.py) / [`ElementCSR`](../../core/physics/physics_buffer.py#L13-L20) хранить предрассчитанные в узлах сетки парциальные/кумулятивные доли элементов $w_{p,i}(E_k) = \mu_{p,i}(E_k) / \mu_p(E_k)$ (в порядке `element_Z` материала).
 * Инвариант (проверяется в `PhysicsCompiler`): сумма парциальных вкладов элементов равна полному сечению `physics_lac_table[row, process_col_idx]` (сумма нормированных долей равна `1.0`) с относительной погрешностью `≤ 1e-12`.
 
 ### 2.2. Ядро
 * `_sample_Z_scalar(mat_id, process_col_idx, row, fraction, physics_buffer, rng_ctx)`: кумулятивный проход по элементам материала с линейной интерполяцией нормированных долей элементов по тем же `row`/`fraction`, что и в поиске интервала (сумма гарантированно равна `1.0` без вызовов `exp` и без передачи `total_lac`).
 * **Индексация столбца процесса:** в ядра процессов передается/запекается именно индекс столбца процесса `process_col_idx` в таблицах `PhysicsBuffer` (соответствующий позиции процесса в `propagator.processes`), а не глобальный `ProcessID`.
-* **Порядок операций в фотоэффекте:** в [`_photoelectric_device_func`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/processes_kernels.py#L114-L148) вызов поиска строки и `_sample_Z_scalar` выполняется по энергии фотона **до** её обнуления (`energy_deposit = state.energy[p_idx]`), чтобы исключить выбор $Z$ при $E = 0$.
-* **Применение:** сразу во всех трех процессах — `PhotoelectricEffect`, `ComptonScattering` и `CoherentScattering` (поскольку зависимые от $Z$ модели $S(x, Z)$ в [`g4compton.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/g4compton.py) и $F(x, Z)$ в [`g4coherent.py`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/physics/g4coherent.py) уже активно используют `atomic_z`).
+* **Порядок операций в фотоэффекте:** в [`_photoelectric_device_func`](../../core/physics/processes_kernels.py#L114-L148) вызов поиска строки и `_sample_Z_scalar` выполняется по энергии фотона **до** её обнуления (`energy_deposit = state.energy[p_idx]`), чтобы исключить выбор $Z$ при $E = 0$.
+* **Применение:** сразу во всех трех процессах — `PhotoelectricEffect`, `ComptonScattering` и `CoherentScattering` (поскольку зависимые от $Z$ модели $S(x, Z)$ в [`g4compton.py`](../../core/physics/g4compton.py) и $F(x, Z)$ в [`g4coherent.py`](../../core/physics/g4coherent.py) уже активно используют `atomic_z`).
 
 ### 2.3. Тесты (`tests/physics/`)
 * NaI при 140 кэВ: частота выбора $Z = 53$ для фотоэффекта, комптоновского и когерентного рассеяния совпадает с $\mu_{p,\text{I}}(E)/\mu_p(E)$ (критерий $\chi^2$, $10^6$ выборок).
@@ -123,7 +123,7 @@ flowchart LR
 * Обновление моков `ElementCSR` в `tests/physics/test_processes.py`, `tests/transport/conftest.py`, `tests/transport/test_step5_transport.py`.
 
 ### Критерий приемки
-Статистические тесты проходят для всех процессов; `element_fraction` удален из кода и документации ([`docs/core_architecture.md`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/docs/core_architecture.md)).
+Статистические тесты проходят для всех процессов; `element_fraction` удален из кода и документации ([`docs/core_architecture.md`](../core_architecture.md)).
 
 ---
 
@@ -147,7 +147,7 @@ $\mathcal{O}(1)$ поиск строки компактной таблицы NIS
 * `_get_macroscopic_cross_sections(energy, log_e, log_bin, material_id, material_bank, out_lacs_slice)` — кусочная log-log интерполяция по `_locate_row`.
 
 ### 3.4. Транспортное ядро (`core/transport/transport_kernels.py`)
-* В [`make_transport_kernel`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/transport/transport_kernels.py#L202-L294): `log_e` и `log_bin` вычисляются один раз при входе частицы в цикл Вудкока (энергия неизменна до реального взаимодействия) и передаются в оба вызова — для мажоранты и материала вокселя.
+* В [`make_transport_kernel`](../../core/transport/transport_kernels.py#L202-L294): `log_e` и `log_bin` вычисляются один раз при входе частицы в цикл Вудкока (энергия неизменна до реального взаимодействия) и передаются в оба вызова — для мажоранты и материала вокселя.
 * Синхронно обновить `verification/profiling/transport_telemetry.py` и `micro_benchmarks.py` (`M1` сравнивает бинарный поиск и двухуровневый индекс на реальном `MaterialBank`).
 
 ### 3.5. Тесты (`tests/physics/`)
@@ -185,7 +185,7 @@ Zero-Allocation генерация первичных частиц напрям�
 * `PointSource` — частный случай с `K = 1` и `voxel_size = 0` (без потребления случайных чисел на смещение — последовательность остается детерминированной функцией последовательности частиц).
 
 ### 4.3. Поиск свободных слотов
-* Инжектор сканирует `state.is_active` с курсора внутри ядра; Python-вызов `np.where(~is_active)` из [`ParticleBank.inject_particles`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/core/particles/particles.py#L53-L110) на горячем пути исключается. Метод `inject_particles` сохраняется только при наличии иных потребителей (аудит Фазы 0), иначе удаляется.
+* Инжектор сканирует `state.is_active` с курсора внутри ядра; Python-вызов `np.where(~is_active)` из [`ParticleBank.inject_particles`](../../core/particles/particles.py#L53-L110) на горячем пути исключается. Метод `inject_particles` сохраняется только при наличии иных потребителей (аудит Фазы 0), иначе удаляется.
 
 ### 4.4. Тесты (`tests/source/`)
 * Alias-таблицы: `prob ∈ [0, 1]`, `alias ∈ [0, K)`, восстановление вероятностей $p_i = \big(\text{prob}_i + \sum_{j:\,\text{alias}_j = i} (1 - \text{prob}_j)\big)/K$ с погрешностью `≤ 1e-12`; вырожденные случаи (`K = 1`, равные вероятности, одна доминирующая).
@@ -237,7 +237,7 @@ Zero-Allocation генерация первичных частиц напрям�
 * Источник с бесконечным периодом полураспада (`decay_constant = 0`).
 
 ### Критерий приемки
-Статистические тесты и тесты побитового досчета проходят; п. 24.1 закрыт; документация состояния досчета обновлена в [`docs/plans/simulation_resume_and_accumulation_plan.md`](file:///d:/Python%20Projects/NMSimToolkit-Refactor/docs/plans/simulation_resume_and_accumulation_plan.md) / `docs/core_architecture.md`.
+Статистические тесты и тесты побитового досчета проходят; п. 24.1 закрыт; документация состояния досчета обновлена в [`docs/plans/simulation_resume_and_accumulation_plan.md`](../plans/simulation_resume_and_accumulation_plan.md) / `docs/core_architecture.md`.
 
 ---
 
