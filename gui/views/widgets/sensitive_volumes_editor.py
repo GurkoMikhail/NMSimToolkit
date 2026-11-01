@@ -145,7 +145,9 @@ class SensitiveVolumesEditorWidget(QWidget):
         main_layout.addWidget(header_label)
 
         self.list_widget = SensitiveVolumesListWidget(self)
-        self.list_widget.setMinimumHeight(110)
+        self.list_widget.setMinimumHeight(96)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list_widget.setToolTip(
             "Список узлов сцены, в которых регистрируются взаимодействия.\n"
             "Перетащите Volume или CompositeNode из дерева сцены сюда."
@@ -158,17 +160,17 @@ class SensitiveVolumesEditorWidget(QWidget):
         btn_layout.setContentsMargins(0, 0, 0, 0)
         btn_layout.setSpacing(4)
 
-        self.btn_add = QPushButton("➕ Добавить объем ▾")
+        self.btn_add = QPushButton("➕ Добавить ▾")
         self.btn_add.setToolTip("Добавить узел сцены в список чувствительных объемов")
         self._add_menu = QMenu(self)
         self._add_menu.aboutToShow.connect(self._populate_add_menu)
         self.btn_add.setMenu(self._add_menu)
-        btn_layout.addWidget(self.btn_add)
+        btn_layout.addWidget(self.btn_add, 1)
 
         self.btn_remove = QPushButton("🗑 Удалить")
         self.btn_remove.setToolTip("Исключить выбранный объем из списка чувствительных")
         self.btn_remove.clicked.connect(self._on_remove_clicked)
-        btn_layout.addWidget(self.btn_remove)
+        btn_layout.addWidget(self.btn_remove, 0)
 
         main_layout.addLayout(btn_layout)
 

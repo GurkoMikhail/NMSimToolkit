@@ -112,7 +112,8 @@ class ResultsViewer(QWidget):
 
     def _init_ui(self) -> None:
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(4, 4, 4, 4)
+        main_layout.setContentsMargins(4, 2, 4, 2)
+        main_layout.setSpacing(2)
 
         # Горизонтальный сплиттер для одновременного отображения 2D-проекции (слева) и спектра (справа) в одном окне
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -144,7 +145,8 @@ class ResultsViewer(QWidget):
         self.lbl_projection_info.setStyleSheet("font-weight: bold; color: #ecf0f1;")
 
         self.btn_prev_proj = QPushButton("◀")
-        self.btn_prev_proj.setFixedWidth(32)
+        self.btn_prev_proj.setFixedWidth(28)
+        self.btn_prev_proj.setStyleSheet("padding: 2px 0px;")
         self.btn_prev_proj.clicked.connect(self._on_prev_projection)
 
         self.slider_proj = QSlider(Qt.Orientation.Horizontal)
@@ -153,7 +155,8 @@ class ResultsViewer(QWidget):
         self.slider_proj.valueChanged.connect(self._on_slider_proj_changed)
 
         self.btn_next_proj = QPushButton("▶")
-        self.btn_next_proj.setFixedWidth(32)
+        self.btn_next_proj.setFixedWidth(28)
+        self.btn_next_proj.setStyleSheet("padding: 2px 0px;")
         self.btn_next_proj.clicked.connect(self._on_next_projection)
 
         proj_nav_layout.addWidget(self.lbl_projection_info)
@@ -191,7 +194,7 @@ class ResultsViewer(QWidget):
         self.spin_emin.setDecimals(2)
         self.spin_emin.setSingleStep(1.0)
         self.spin_emin.setSuffix(" кэВ")
-        self.spin_emin.setMinimumWidth(80)
+        self.spin_emin.setMinimumWidth(68)
         self.spin_emin.setValue(0.0)
 
         lbl_dash = QLabel("—", ewin_header)
@@ -201,11 +204,11 @@ class ResultsViewer(QWidget):
         self.spin_emax.setDecimals(2)
         self.spin_emax.setSingleStep(1.0)
         self.spin_emax.setSuffix(" кэВ")
-        self.spin_emax.setMinimumWidth(80)
+        self.spin_emax.setMinimumWidth(68)
         self.spin_emax.setValue(self._max_energy)
 
         self.btn_reset_window = QPushButton("Весь спектр", ewin_header)
-        self.btn_reset_window.setMinimumWidth(72)
+        self.btn_reset_window.setStyleSheet("padding: 2px 8px; font-size: 11px;")
         self.btn_reset_window.clicked.connect(self.reset_energy_window)
 
         self.spin_emin.valueChanged.connect(self._on_energy_spin_changed)
@@ -217,7 +220,7 @@ class ResultsViewer(QWidget):
         self.spin_max_energy.setDecimals(2)
         self.spin_max_energy.setSingleStep(10.0)
         self.spin_max_energy.setSuffix(" кэВ")
-        self.spin_max_energy.setMinimumWidth(80)
+        self.spin_max_energy.setMinimumWidth(68)
         self.spin_max_energy.setValue(self._max_energy)
         self.spin_max_energy.setToolTip("Верхняя граница шкалы энергетического спектра (max_energy)")
         self.spin_max_energy.valueChanged.connect(self._on_max_energy_spin_changed)
@@ -225,7 +228,8 @@ class ResultsViewer(QWidget):
         self.btn_auto_max_energy = QPushButton("Авто", ewin_header)
         self.btn_auto_max_energy.setCheckable(True)
         self.btn_auto_max_energy.setChecked(self._auto_max_energy)
-        self.btn_auto_max_energy.setFixedWidth(48)
+        self.btn_auto_max_energy.setFixedWidth(44)
+        self.btn_auto_max_energy.setStyleSheet("padding: 2px 4px; font-size: 11px;")
         self.btn_auto_max_energy.setToolTip(
             "Автоматический подбор предела спектра по максимальной энергии источников в сцене (+20%)"
         )
@@ -235,7 +239,7 @@ class ResultsViewer(QWidget):
         self.spin_energy_bins = QSpinBox(ewin_header)
         self.spin_energy_bins.setRange(16, 4096)
         self.spin_energy_bins.setSingleStep(32)
-        self.spin_energy_bins.setMinimumWidth(62)
+        self.spin_energy_bins.setMinimumWidth(56)
         self.spin_energy_bins.setValue(self._energy_bins)
         self.spin_energy_bins.setToolTip("Число энергетических каналов (бинов) спектра")
         self.spin_energy_bins.valueChanged.connect(self._on_energy_bins_spin_changed)
@@ -294,11 +298,19 @@ class ResultsViewer(QWidget):
         main_layout.addWidget(self.splitter, stretch=1)
         self._update_splitter_proportions()
 
-        # Нижняя панель управления счетом
+        # Компактная нижняя панель управления счетом
         ctrl_layout = QHBoxLayout()
-        self.btn_clear = QPushButton("Сбросить накопление")
+        ctrl_layout.setContentsMargins(2, 0, 2, 0)
+        ctrl_layout.setSpacing(6)
+        self.btn_clear = QPushButton("↺ Сбросить накопление")
+        self.btn_clear.setStyleSheet(
+            "QPushButton { background-color: #2c2c34; border: 1px solid #42424e; color: #d4d4d8; "
+            "padding: 2px 10px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #3a3a46; border-color: #5c5c6e; color: #ffffff; }"
+        )
         self.btn_clear.clicked.connect(self.clear_results)
         self.lbl_stats = QLabel("Всего отсчетов: 0")
+        self.lbl_stats.setStyleSheet("color: #b4b4bc; font-size: 11px; font-weight: 600;")
 
         ctrl_layout.addWidget(self.lbl_stats)
         ctrl_layout.addStretch()

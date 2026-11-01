@@ -7,10 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import hepunits as units
 from PySide6.QtCore import Qt, QPoint, QObject
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QWidget, QVBoxLayout, QHBoxLayout, QTreeWidget,
-    QTreeWidgetItem, QPushButton, QLabel, QHeaderView,
-    QMenu, QMessageBox
+    QTreeWidgetItem, QPushButton, QLabel, QLineEdit, QHeaderView,
+    QMenu, QMessageBox, QSizePolicy, QToolButton
 )
 
 from gui.viewmodels.nodes.base_node_vm import NodeViewModel
@@ -127,41 +128,132 @@ class SceneTreeWidget(QWidget):
             self.set_scene_viewmodel(self.scene_vm)
 
     def _init_ui(self) -> None:
+        self.setMinimumWidth(200)
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(4, 4, 4, 4)
         main_layout.setSpacing(4)
 
-        title_label = QLabel("Иерархия сцены (Scene Graph)")
-        title_label.setStyleSheet("font-weight: bold; color: #ecf0f1; padding: 2px;")
-        main_layout.addWidget(title_label)
+        # Компактная панель быстрого поиска и управления свертыванием иерархии
+        filter_bar = QHBoxLayout()
+        filter_bar.setContentsMargins(0, 0, 0, 0)
+        filter_bar.setSpacing(3)
+
+        self.txt_filter = QLineEdit(self)
+        self.txt_filter.setPlaceholderText("🔍 Поиск узла сцены...")
+        self.txt_filter.setClearButtonEnabled(True)
+        self.txt_filter.textChanged.connect(self._on_filter_text_changed)
+        filter_bar.addWidget(self.txt_filter, 1)
+
+        self.btn_expand_tree = QToolButton(self)
+        self.btn_expand_tree.setText("▾")
+        self.btn_expand_tree.setFixedSize(22, 22)
+        self.btn_expand_tree.setToolTip("Развернуть всю иерархию сцены")
+        self.btn_expand_tree.clicked.connect(lambda: self.tree.expandAll())
+        filter_bar.addWidget(self.btn_expand_tree)
+
+        self.btn_collapse_tree = QToolButton(self)
+        self.btn_collapse_tree.setText("▸")
+        self.btn_collapse_tree.setFixedSize(22, 22)
+        self.btn_collapse_tree.setToolTip("Свернуть дочерние узлы")
+        self.btn_collapse_tree.clicked.connect(self._collapse_to_root)
+        filter_bar.addWidget(self.btn_collapse_tree)
+
+        main_layout.addLayout(filter_bar)
 
         # Дерево узлов с поддержкой Drag-and-Drop
         self.tree = SceneTree(self)
+        self.tree.setIndentation(10)
+        self.tree.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.tree.setHeaderLabels(["Имя узла", "Тип"])
         tree_header = self.tree.header()
         if tree_header is not None:
+            tree_header.setStretchLastSection(False)
+            tree_header.setMinimumSectionSize(56)
             tree_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            tree_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.tree.setColumnWidth(1, 76)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
-        main_layout.addWidget(self.tree)
+        main_layout.addWidget(self.tree, 1)
 
         # Кнопки управления узлами
         btn_layout = QHBoxLayout()
-        self.btn_add_node = QPushButton("+ Добавить узел ▾")
+        btn_layout.setContentsMargins(0, 0, 0, 0)
+        btn_layout.setSpacing(4)
+        self.btn_add_node = QPushButton("➕ Добавить узел ▾")
         self.btn_add_node.setToolTip("Добавить узел сцены выбранного типа")
         self._add_button_menu = QMenu(self)
         self._populate_add_menu(self._add_button_menu, parent_vm=None)
         self.btn_add_node.setMenu(self._add_button_menu)
 
-        self.btn_remove = QPushButton("- Удалить")
+        self.btn_remove = QPushButton("🗑 Удалить")
         self.btn_remove.setToolTip("Удалить выбранный узел")
+        self.btn_remove.setStyleSheet(
+            "QPushButton { background-color: #2c2c34; border: 1px solid #444450; color: #d4d4d8; }"
+            "QPushButton:hover { background-color: #6b242a; border-color: #9e363f; color: #ffffff; }"
+        )
         self.btn_remove.clicked.connect(self._on_remove_clicked)
 
-        btn_layout.addWidget(self.btn_add_node)
-        btn_layout.addWidget(self.btn_remove)
+        btn_layout.addWidget(self.btn_add_node, 1)
+        btn_layout.addWidget(self.btn_remove, 0)
         main_layout.addLayout(btn_layout)
+
+    def _collapse_to_root(self) -> None:
+        """Сворачивает дочерние ветви дерева, оставляя раскрытым корневой узел сцены."""
+        self.tree.collapseAll()
+        if self.tree.topLevelItemCount() > 0:
+            root_item = self.tree.topLevelItem(0)
+            if root_item is not None:
+                root_item.setExpanded(True)
+
+    def _on_filter_text_changed(self, filter_text: str) -> None:
+        """Фильтрует видимость элементов дерева сцены по подстроке имени или типа."""
+        query = filter_text.strip().lower()
+        for idx in range(self.tree.topLevelItemCount()):
+            top_item = self.tree.topLevelItem(idx)
+            if top_item is not None:
+                self._filter_tree_item_recursive(top_item, query)
+
+    def _filter_tree_item_recursive(
+        self,
+        item: QTreeWidgetItem,
+        query: str,
+        ancestor_matched: bool = False,
+    ) -> bool:
+        """Рекурсивно проверяет совпадение элемента или его потомков со строкой поиска."""
+        if not query:
+            item.setHidden(False)
+            for child_idx in range(item.childCount()):
+                child = item.child(child_idx)
+                if child is not None:
+                    self._filter_tree_item_recursive(child, query)
+            return True
+
+        self_matches = (
+            query in item.text(0).lower()
+            or query in item.text(1).lower()
+        )
+        keep_branch = ancestor_matched or self_matches
+        child_matches = False
+        for child_idx in range(item.childCount()):
+            child = item.child(child_idx)
+            if child is not None:
+                child_direct = (
+                    query in child.text(0).lower()
+                    or query in child.text(1).lower()
+                )
+                sub_visible = self._filter_tree_item_recursive(
+                    child, query, ancestor_matched=keep_branch
+                )
+                if child_direct or (not keep_branch and sub_visible):
+                    child_matches = True
+
+        visible = keep_branch or child_matches
+        item.setHidden(not visible)
+        if child_matches:
+            item.setExpanded(True)
+        return visible
 
     def set_scene_viewmodel(self, scene_vm: SceneViewModel) -> None:
         """
@@ -211,9 +303,14 @@ class SceneTreeWidget(QWidget):
         # Восстановление подсветки выбранного узла
         if self.scene_vm.selected_node is not None:
             self._on_node_selected_externally(self.scene_vm.selected_node)
+        if self.txt_filter.text().strip():
+            self._on_filter_text_changed(self.txt_filter.text())
 
     def _create_tree_item(self, vm: NodeViewModel) -> QTreeWidgetItem:
         item = QTreeWidgetItem([vm.name, vm.node_type])
+        item.setForeground(1, QColor("#8b949e"))
+        item.setToolTip(0, f"{vm.name} ({vm.node_type})")
+        item.setToolTip(1, vm.node_type)
         self._item_map[id(vm)] = item
         self._vm_by_item[item] = vm
 
@@ -235,6 +332,9 @@ class SceneTreeWidget(QWidget):
             item = self._item_map.get(id(node_vm))
             if item is not None:
                 item.setText(0, str(value))
+                item.setToolTip(0, f"{value} ({node_vm.node_type})")
+            if self.txt_filter.text().strip():
+                self._on_filter_text_changed(self.txt_filter.text())
 
     def _on_tree_selection_changed(self) -> None:
         selected_items = self.tree.selectedItems()
@@ -252,12 +352,22 @@ class SceneTreeWidget(QWidget):
             return
 
         item = self._item_map.get(id(vm))
-        if item is not None and not item.isSelected():
-            self.tree.blockSignals(True)
-            self.tree.clearSelection()
-            item.setSelected(True)
-            self.tree.setCurrentItem(item)
-            self.tree.blockSignals(False)
+        if item is not None:
+            curr = item
+            while curr is not None:
+                if curr.isHidden():
+                    curr.setHidden(False)
+                parent_item = curr.parent()
+                if parent_item is not None:
+                    parent_item.setExpanded(True)
+                curr = parent_item
+            if not item.isSelected():
+                self.tree.blockSignals(True)
+                self.tree.clearSelection()
+                item.setSelected(True)
+                self.tree.setCurrentItem(item)
+                self.tree.blockSignals(False)
+            self.tree.scrollToItem(item)
 
     def _show_context_menu(self, pos: QPoint) -> None:
         if self.scene_vm is None:
@@ -461,14 +571,12 @@ class SceneTreeWidget(QWidget):
         if self.scene_vm is None or parent is None:
             return
 
-        if isinstance(parent, (VolumeViewModel, GammaCameraViewModel)) and parent is not self.scene_vm.root_vm:
+        bounded_types = (VolumeViewModel, VoxelVolumeViewModel, CollimatorViewModel, GammaCameraViewModel)
+        if isinstance(parent, bounded_types):
             b_size = parent.local_bound
             grid_size = [float(b_size[0]), float(b_size[1]), float(b_size[2])]
-            grid_name = self._get_unique_name(f"DoseGrid_{parent.name}")
-        elif isinstance(parent, (VolumeViewModel, GammaCameraViewModel)):
-            b_size = parent.local_bound
-            grid_size = [float(b_size[0]), float(b_size[1]), float(b_size[2])]
-            grid_name = self._get_unique_name("DoseGrid")
+            prefix = f"DoseGrid_{parent.name}" if parent is not self.scene_vm.root_vm else "DoseGrid"
+            grid_name = self._get_unique_name(prefix)
         else:
             grid_size = [100.0, 100.0, 100.0]
             grid_name = self._get_unique_name("DoseGrid")

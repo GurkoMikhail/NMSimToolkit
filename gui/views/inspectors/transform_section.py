@@ -4,7 +4,14 @@
 from typing import Any, Optional
 
 import numpy as np
-from PySide6.QtWidgets import QFormLayout, QWidget
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 from scipy.spatial.transform import Rotation
 
 from gui.viewmodels.nodes.base_node_vm import NodeViewModel
@@ -23,53 +30,93 @@ class TransformInspectorSection(BaseInspectorSection):
         super().__init__("Положение и ориентация", parent)
 
     def _init_ui(self) -> None:
-        """Создает поля ввода координат и углов Эйлера."""
-        form_layout = QFormLayout(self)
+        """Создает компактные поля ввода координат и углов Эйлера с цветовой индикацией осей."""
+        root_layout = QVBoxLayout(self)
 
-        self.spin_x = self._create_coord_spinbox(self._on_transform_changed, "translation.x")
-        self.spin_y = self._create_coord_spinbox(self._on_transform_changed, "translation.y")
-        self.spin_z = self._create_coord_spinbox(self._on_transform_changed, "translation.z")
+        self.spin_x = self._create_spinbox("translation.x", -5000.0, 5000.0, "mm")
+        self.spin_y = self._create_spinbox("translation.y", -5000.0, 5000.0, "mm")
+        self.spin_z = self._create_spinbox("translation.z", -5000.0, 5000.0, "mm")
 
-        self.spin_rot_x = self._create_rot_spinbox(self._on_transform_changed, "rotation.alpha")
-        self.spin_rot_y = self._create_rot_spinbox(self._on_transform_changed, "rotation.beta")
-        self.spin_rot_z = self._create_rot_spinbox(self._on_transform_changed, "rotation.gamma")
+        self.spin_rot_x = self._create_spinbox("rotation.alpha", -180.0, 180.0, "deg")
+        self.spin_rot_y = self._create_spinbox("rotation.beta", -180.0, 180.0, "deg")
+        self.spin_rot_z = self._create_spinbox("rotation.gamma", -180.0, 180.0, "deg")
 
-        form_layout.addRow("Позиция X (мм):", self.spin_x)
-        form_layout.addRow("Позиция Y (мм):", self.spin_y)
-        form_layout.addRow("Позиция Z (мм):", self.spin_z)
-        form_layout.addRow("Поворот Roll (°):", self.spin_rot_x)
-        form_layout.addRow("Поворот Pitch (°):", self.spin_rot_y)
-        form_layout.addRow("Поворот Yaw (°):", self.spin_rot_z)
+        self.btn_reset_pos = QToolButton(self)
+        self.btn_reset_rot = QToolButton(self)
+        for title, btn, btn_txt, tip, slot, rows in (
+            (
+                "Позиция (мм)",
+                self.btn_reset_pos,
+                "↺ 0",
+                "Сбросить позицию в (0, 0, 0)",
+                self._on_reset_position,
+                (("X", "X", self.spin_x), ("Y", "Y", self.spin_y), ("Z", "Z", self.spin_z)),
+            ),
+            (
+                "Ориентация R / P / Y (°)",
+                self.btn_reset_rot,
+                "↺ 0°",
+                "Сбросить углы поворота в (0°, 0°, 0°)",
+                self._on_reset_rotation,
+                (("R", "X", self.spin_rot_x), ("P", "Y", self.spin_rot_y), ("Y", "Z", self.spin_rot_z)),
+            ),
+        ):
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(0, 0, 0, 0)
+            lbl = QLabel(title)
+            lbl.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+            hdr.addWidget(lbl)
+            hdr.addStretch()
+            btn.setText(btn_txt)
+            btn.setFixedSize(36, 18)
+            btn.setToolTip(tip)
+            btn.clicked.connect(slot)
+            hdr.addWidget(btn)
+            root_layout.addLayout(hdr)
 
-    def _create_coord_spinbox(self, callback: Any, prop_name: str) -> BindableDoubleField:
-        """Создает связываемое поле для пространственной координаты."""
-        field = BindableDoubleField(
-            min_val=-5000.0,
-            max_val=5000.0,
-            step=1.0,
-            decimals=2,
-            unit="mm",
-        )
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 2)
+            for badge_txt, color_key, spin in rows:
+                form.addRow(self.create_axis_badge(badge_txt, color_key), spin)
+            root_layout.addLayout(form)
+
+    def _reset_spins(self, spins: tuple[BindableDoubleField, ...]) -> None:
+        """Атомарно сбрасывает переданные доступные спинбоксы в 0 без промежуточных пересчетов матрицы."""
+        if self._is_updating_ui or not isinstance(self._current_vm, NodeViewModel):
+            return
+        changed = False
+        old_state = self._is_updating_ui
+        self._is_updating_ui = True
+        try:
+            for spin in spins:
+                if spin.isEnabled() and not spin.isReadOnly() and spin.value() != 0.0:
+                    spin.setValue(0.0)
+                    changed = True
+        finally:
+            self._is_updating_ui = old_state
+        if changed:
+            self._on_transform_changed()
+
+    def _on_reset_position(self) -> None:
+        """Сбрасывает доступные для редактирования координаты позиции в 0."""
+        self._reset_spins((self.spin_x, self.spin_y, self.spin_z))
+
+    def _on_reset_rotation(self) -> None:
+        """Сбрасывает доступные для редактирования углы поворота в 0."""
+        self._reset_spins((self.spin_rot_x, self.spin_rot_y, self.spin_rot_z))
+
+    def _create_spinbox(
+        self,
+        prop_name: str,
+        min_val: float,
+        max_val: float,
+        unit: str,
+    ) -> BindableDoubleField:
+        """Создает связываемое числовое поле пространственной координаты или угла."""
+        field = BindableDoubleField(min_val=min_val, max_val=max_val, step=1.0, decimals=2, unit=unit)
         field.set_variable_provider(self._get_protocol_variables)
         field.set_variable_created_callback(self._on_variable_created)
-        field.valueChanged.connect(callback)
-        field.bindingChanged.connect(
-            lambda var_name, property_key=prop_name: self._on_field_binding_changed(property_key, var_name)
-        )
-        return field
-
-    def _create_rot_spinbox(self, callback: Any, prop_name: str) -> BindableDoubleField:
-        """Создает связываемое поле для угла поворота."""
-        field = BindableDoubleField(
-            min_val=-180.0,
-            max_val=180.0,
-            step=1.0,
-            decimals=2,
-            unit="deg",
-        )
-        field.set_variable_provider(self._get_protocol_variables)
-        field.set_variable_created_callback(self._on_variable_created)
-        field.valueChanged.connect(callback)
+        field.valueChanged.connect(self._on_transform_changed)
         field.bindingChanged.connect(
             lambda var_name, property_key=prop_name: self._on_field_binding_changed(property_key, var_name)
         )
@@ -149,25 +196,18 @@ class TransformInspectorSection(BaseInspectorSection):
             return
 
         constraint = self._current_vm.get_effective_kinematic_constraint()
-        if constraint is not None:
-            allowed_trans = constraint.get_allowed_axes(GizmoMode.TRANSLATE)
-            allowed_rot = constraint.get_allowed_axes(GizmoMode.ROTATE)
+        allowed_trans = constraint.get_allowed_axes(GizmoMode.TRANSLATE) if constraint is not None else None
+        allowed_rot = constraint.get_allowed_axes(GizmoMode.ROTATE) if constraint is not None else None
 
-            self.spin_x.setEnabled(GizmoAxis.X in allowed_trans)
-            self.spin_y.setEnabled(GizmoAxis.Y in allowed_trans)
-            self.spin_z.setEnabled(GizmoAxis.Z in allowed_trans)
-
-            self.spin_rot_x.setEnabled(GizmoAxis.X in allowed_rot)
-            self.spin_rot_y.setEnabled(GizmoAxis.Y in allowed_rot)
-            self.spin_rot_z.setEnabled(GizmoAxis.Z in allowed_rot)
-        else:
-            self.spin_x.setEnabled(True)
-            self.spin_y.setEnabled(True)
-            self.spin_z.setEnabled(True)
-
-            self.spin_rot_x.setEnabled(True)
-            self.spin_rot_y.setEnabled(True)
-            self.spin_rot_z.setEnabled(True)
+        for spin, axis, allowed in (
+            (self.spin_x, GizmoAxis.X, allowed_trans),
+            (self.spin_y, GizmoAxis.Y, allowed_trans),
+            (self.spin_z, GizmoAxis.Z, allowed_trans),
+            (self.spin_rot_x, GizmoAxis.X, allowed_rot),
+            (self.spin_rot_y, GizmoAxis.Y, allowed_rot),
+            (self.spin_rot_z, GizmoAxis.Z, allowed_rot),
+        ):
+            spin.setEnabled(allowed is None or axis in allowed)
 
         old_state = self._is_updating_ui
         self._is_updating_ui = True
@@ -176,41 +216,19 @@ class TransformInspectorSection(BaseInspectorSection):
             if not bindings and self._scene_vm is not None and self._current_vm.core_node in self._scene_vm.bindings_registry:
                 bindings = self._scene_vm.bindings_registry[self._current_vm.core_node]
 
-            bound_x = bindings.get("translation.x") or bindings.get("x")
-            if bound_x:
-                self.spin_x.bind_variable(bound_x)
-            else:
-                self.spin_x.unbind()
-
-            bound_y = bindings.get("translation.y") or bindings.get("y") or bindings.get("radius")
-            if bound_y:
-                self.spin_y.bind_variable(bound_y)
-            else:
-                self.spin_y.unbind()
-
-            bound_z = bindings.get("translation.z") or bindings.get("z")
-            if bound_z:
-                self.spin_z.bind_variable(bound_z)
-            else:
-                self.spin_z.unbind()
-
-            bound_alpha = bindings.get("rotation.alpha") or bindings.get("alpha") or bindings.get("gantry_angle")
-            if bound_alpha:
-                self.spin_rot_x.bind_variable(bound_alpha)
-            else:
-                self.spin_rot_x.unbind()
-
-            bound_beta = bindings.get("rotation.beta") or bindings.get("beta")
-            if bound_beta:
-                self.spin_rot_y.bind_variable(bound_beta)
-            else:
-                self.spin_rot_y.unbind()
-
-            bound_gamma = bindings.get("rotation.gamma") or bindings.get("gamma")
-            if bound_gamma:
-                self.spin_rot_z.bind_variable(bound_gamma)
-            else:
-                self.spin_rot_z.unbind()
+            for spin, keys in (
+                (self.spin_x, ("translation.x", "x")),
+                (self.spin_y, ("translation.y", "y", "radius")),
+                (self.spin_z, ("translation.z", "z")),
+                (self.spin_rot_x, ("rotation.alpha", "alpha", "gantry_angle")),
+                (self.spin_rot_y, ("rotation.beta", "beta")),
+                (self.spin_rot_z, ("rotation.gamma", "gamma")),
+            ):
+                bound_var = next((bindings[k] for k in keys if bindings.get(k)), None)
+                if bound_var:
+                    spin.bind_variable(bound_var)
+                else:
+                    spin.unbind()
         finally:
             self._is_updating_ui = old_state
 

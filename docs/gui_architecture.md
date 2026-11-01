@@ -262,3 +262,23 @@ sequenceDiagram
 5. **Доменное тестирование подсистемы GUI (`tests/`):**
    * Все тесты графического интерфейса распределены по профильным доменным пакетам: `tests/viewmodels/`, `tests/viewport_3d/`, `tests/views/` и `tests/controllers/`.
 
+---
+
+## 7. Компоновка рабочего пространства (CAD/UE-Style Workspace) и эргономика `PropertyInspector`
+
+### 7.1. Зонирование док-панелей в `MainWindow`
+* **Левая и правая колонки во всю высоту окна (`setCorner`):** Углы `TopLeftCorner`/`BottomLeftCorner` и `TopRightCorner`/`BottomRightCorner` отданы боковым панелям, чтобы ни дерево сцены, ни инспектор свойств не урезались по вертикали нижней панелью.
+* **Левая зона (`LeftDockWidgetArea`):** Разделена по вертикали (`Qt.Orientation.Vertical`):
+  * Верхний ярус — `dock_tree` ([`SceneTreeWidget`](../gui/views/scene_tree_widget.py)) с живым поиском по узлам и быстрым сворачиванием дерева всегда остаётся на виду.
+  * Нижний ярус — сгруппированные во вкладки `dock_procedures` ([`ProcedureSelectorWidget`](../gui/views/procedure_selector_widget.py)) и `dock_handlers` ([`DataHandlerListWidget`](../gui/views/data_handler_list_widget.py)).
+* **Правая зона (`RightDockWidgetArea`):** Выделена эксклюзивно под `dock_inspector` ([`PropertyInspector`](../gui/views/property_inspector.py)), что полностью разблокирует свободную регулировку ширины инспектора (`minimumWidth = 240px`).
+* **Нижняя зона (`BottomDockWidgetArea`):** Объединяет во вкладках широкие аналитические панели `dock_results` ([`ResultsViewer`](../gui/views/results_viewer.py)) и 6-колоночную таблицу `dock_jobs` ([`SimulationJobsWidget`](../gui/views/simulation_jobs_widget.py)).
+* **Сброс компоновки:** Действие меню «Вид → Сбросить компоновку панелей» ([`MainWindow.reset_workspace_layout`](../gui/views/main_window.py)) восстанавливает эталонную раскладку и пропорции сплиттеров (`260px` слева, `330px` справа, `230px` снизу).
+
+### 7.2. Контракты компактности `PropertyInspector` и секций (`BaseInspectorSection`)
+* **Горизонтальная эластичность:** Все секции наследуют [`BaseInspectorSection`](../gui/views/inspectors/base_section.py) с политикой `QSizePolicy.Policy.Ignored` по горизонтали и отключенным горизонтальным скроллбаром в `PropertyInspector`.
+* **Защита от раздувания выпадающих списков и привязок:** Все `QComboBox` используют режим `AdjustToMinimumContentsLengthWithIcon` с широким всплывающим списком (`view().setMinimumWidth(220)`), а кнопки привязки переменных протокола в [`BindableDoubleField`](../gui/views/widgets/bindable_field.py) ограничены по максимальной ширине (`maximumWidth = 84px`) с полным именем переменной во всплывающей подсказке.
+* **Координатные бейджи и полноширинные таблицы:** Векторные 3D-поля (`TransformInspectorSection`, `VolumeInspectorSection`, `DoseGridInspectorSection`, `VoxelVolumeInspectorSection`) оформлены с компактными цветовыми бейджами осей (`X` — красный, `Y` — зеленый, `Z` — синий), а таблицы спектра и калибровки материалов вынесены из правого столбца `QFormLayout` на 100% ширины секции.
+* **Интерактивное сворачивание (Accordion Sections):** Клик по заголовку любой секции `BaseInspectorSection` сворачивает или разворачивает её дочерние виджеты (`▾` / `▸`), а в контекстной шапке `PropertyInspector` доступны кнопки группового разворачивания и сворачивания всех секций.
+
+

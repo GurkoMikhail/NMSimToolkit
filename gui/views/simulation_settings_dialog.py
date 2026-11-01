@@ -49,12 +49,17 @@ class SimulationSettingsDialog(QDialog):
             self
         )
         info_label.setWordWrap(True)
-        info_label.setStyleSheet("color: #7fba00; font-size: 11px; background-color: #252525; padding: 6px; border-radius: 4px;")
+        info_label.setStyleSheet(
+            "color: #9ae66e; font-size: 11px; background-color: #1f2920; "
+            "border: 1px solid #324b34; padding: 7px 10px; border-radius: 5px;"
+        )
         main_layout.addWidget(info_label)
 
         # 1. Секция вычислительных ресурсов
         grp_calc = QGroupBox("Вычислительные ресурсы (SimulationManager)", self)
         form_calc = QFormLayout(grp_calc)
+        form_calc.setHorizontalSpacing(10)
+        form_calc.setVerticalSpacing(6)
 
         self.spin_particles = BindableDoubleField(
             min_val=1.0,
@@ -72,7 +77,10 @@ class SimulationSettingsDialog(QDialog):
 
         # Ёмкость каналов телеметрии: None (авто) = числу частиц, иначе не менее числа частиц
         buffer_row = QHBoxLayout()
-        self.chk_buffer_auto = QCheckBox("Авто (= числу частиц)", grp_calc)
+        buffer_row.setContentsMargins(0, 0, 0, 0)
+        buffer_row.setSpacing(8)
+        self.chk_buffer_auto = QCheckBox("Авто", grp_calc)
+        self.chk_buffer_auto.setToolTip("Автоматически приравнивать ёмкость буфера числу частиц на задачу")
         self.chk_buffer_auto.setChecked(self._settings.buffer_capacity is None)
         self.spin_buffer_capacity = QSpinBox(grp_calc)
         self.spin_buffer_capacity.setRange(1, 2_147_483_647)
@@ -114,9 +122,11 @@ class SimulationSettingsDialog(QDialog):
 
         main_layout.addWidget(grp_calc)
 
-        # 2. Секция визуализации треков и параметров Gizmo
-        grp_tracks = QGroupBox("Параметры 3D-визуализации и манипулятора (Gizmo)", self)
+        # 2. Секция визуализации треков и псевдорентгена
+        grp_tracks = QGroupBox("Параметры 3D-визуализации и рентгеновского режима", self)
         form_tracks = QFormLayout(grp_tracks)
+        form_tracks.setHorizontalSpacing(10)
+        form_tracks.setVerticalSpacing(6)
 
         self.spin_max_batch = QSpinBox(grp_tracks)
         self.spin_max_batch.setRange(10, 100_000)
@@ -138,33 +148,12 @@ class SimulationSettingsDialog(QDialog):
         self.chk_show_escaped.setChecked(bool(self._settings.show_escaped_tracks))
         form_tracks.addRow(self.chk_show_escaped)
 
-        self.spin_grid_snap = QDoubleSpinBox(grp_tracks)
-        self.spin_grid_snap.setRange(0.1, 1000.0)
-        self.spin_grid_snap.setSingleStep(5.0)
-        self.spin_grid_snap.setSuffix(" мм")
-        self.spin_grid_snap.setValue(float(self._settings.grid_snap_step))
-        form_tracks.addRow("Шаг сетки перемещения (Grid Snap):", self.spin_grid_snap)
-
-        self.spin_angle_snap = QDoubleSpinBox(grp_tracks)
-        self.spin_angle_snap.setRange(1.0, 180.0)
-        self.spin_angle_snap.setSingleStep(5.0)
-        self.spin_angle_snap.setSuffix(" °")
-        self.spin_angle_snap.setValue(float(self._settings.angle_snap_step))
-        form_tracks.addRow("Шаг угловой привязки (Angle Snap):", self.spin_angle_snap)
-
-        self.spin_scale_snap = QDoubleSpinBox(grp_tracks)
-        self.spin_scale_snap.setRange(0.1, 100.0)
-        self.spin_scale_snap.setSingleStep(1.0)
-        self.spin_scale_snap.setSuffix(" мм")
-        self.spin_scale_snap.setValue(float(self._settings.scale_snap_step))
-        form_tracks.addRow("Шаг привязки масштаба (Scale Snap):", self.spin_scale_snap)
-
         self.spin_xray_energy = QDoubleSpinBox(grp_tracks)
         self.spin_xray_energy.setRange(1.0, 10000.0)
         self.spin_xray_energy.setSingleStep(5.0)
         self.spin_xray_energy.setSuffix(" кэВ")
         self.spin_xray_energy.setValue(float(self._settings.xray_energy / units.keV))
-        form_tracks.addRow("Энергия расчета ослабления (X-Ray):", self.spin_xray_energy)
+        form_tracks.addRow("Энергия ослабления (X-Ray):", self.spin_xray_energy)
 
         self.chk_pseudo_xray = QCheckBox("Режим отображения в псевдорентгене", grp_tracks)
         self.chk_pseudo_xray.setChecked(bool(self._settings.pseudo_xray_mode))
@@ -172,12 +161,51 @@ class SimulationSettingsDialog(QDialog):
 
         main_layout.addWidget(grp_tracks)
 
-        # 3. Стандартные кнопки диалога
+        # 3. Секция привязки 3D-манипулятора (Gizmo)
+        grp_gizmo = QGroupBox("Дискретная привязка 3D-манипулятора (Gizmo)", self)
+        form_gizmo = QFormLayout(grp_gizmo)
+        form_gizmo.setHorizontalSpacing(10)
+        form_gizmo.setVerticalSpacing(6)
+
+        self.spin_grid_snap = QDoubleSpinBox(grp_gizmo)
+        self.spin_grid_snap.setRange(0.1, 1000.0)
+        self.spin_grid_snap.setSingleStep(5.0)
+        self.spin_grid_snap.setSuffix(" мм")
+        self.spin_grid_snap.setValue(float(self._settings.grid_snap_step))
+        form_gizmo.addRow("Шаг сетки перемещения (Grid Snap):", self.spin_grid_snap)
+
+        self.spin_angle_snap = QDoubleSpinBox(grp_gizmo)
+        self.spin_angle_snap.setRange(1.0, 180.0)
+        self.spin_angle_snap.setSingleStep(5.0)
+        self.spin_angle_snap.setSuffix(" °")
+        self.spin_angle_snap.setValue(float(self._settings.angle_snap_step))
+        form_gizmo.addRow("Шаг угловой привязки (Angle Snap):", self.spin_angle_snap)
+
+        self.spin_scale_snap = QDoubleSpinBox(grp_gizmo)
+        self.spin_scale_snap.setRange(0.1, 100.0)
+        self.spin_scale_snap.setSingleStep(1.0)
+        self.spin_scale_snap.setSuffix(" мм")
+        self.spin_scale_snap.setValue(float(self._settings.scale_snap_step))
+        form_gizmo.addRow("Шаг привязки масштаба (Scale Snap):", self.spin_scale_snap)
+
+        main_layout.addWidget(grp_gizmo)
+
+        # 4. Стандартные кнопки диалога
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             Qt.Orientation.Horizontal,
             self,
         )
+        btn_ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if btn_ok is not None:
+            btn_ok.setText("Применить")
+        btn_cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if btn_cancel is not None:
+            btn_cancel.setText("Отмена")
+            btn_cancel.setStyleSheet(
+                "QPushButton { background-color: #2c2c34; border: 1px solid #444450; color: #d4d4d8; }"
+                "QPushButton:hover { background-color: #3a3a46; border-color: #5c5c6c; color: #ffffff; }"
+            )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         main_layout.addWidget(buttons)

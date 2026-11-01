@@ -4,7 +4,15 @@
 from typing import Any, Optional
 
 import numpy as np
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 import settings.database_setting as database_setting
 from gui.viewmodels.nodes.base_node_vm import NodeViewModel
@@ -23,16 +31,19 @@ class VolumeInspectorSection(BaseInspectorSection):
         super().__init__("Геометрия и материал", parent)
 
     def _init_ui(self) -> None:
-        """Создает спинбоксы размеров и выпадающий список материалов."""
+        """Создает компактный вектор размеров X×Y×Z и выпадающий список материалов."""
         form_layout = QFormLayout(self)
+
+        lbl_dims = QLabel("Габариты X × Y × Z (мм):")
+        lbl_dims.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        form_layout.addRow(lbl_dims)
 
         self.spin_size_x = self._create_size_spinbox(self._on_volume_size_changed)
         self.spin_size_y = self._create_size_spinbox(self._on_volume_size_changed)
         self.spin_size_z = self._create_size_spinbox(self._on_volume_size_changed)
-
-        form_layout.addRow("Размер X (мм):", self.spin_size_x)
-        form_layout.addRow("Размер Y (мм):", self.spin_size_y)
-        form_layout.addRow("Размер Z (мм):", self.spin_size_z)
+        form_layout.addRow(
+            self.create_vector_row([("X", self.spin_size_x), ("Y", self.spin_size_y), ("Z", self.spin_size_z)])
+        )
 
         self.combo_material = QComboBox()
         self._populate_materials()

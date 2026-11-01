@@ -309,11 +309,13 @@ class VTKViewport(QWidget):
         self.remove_actor(name)
         try:
             is_rgb = kwargs.pop('rgb', rgb)
+            show_scalar_bar = kwargs.pop('show_scalar_bar', False)
             mesh_kwargs: Dict[str, Any] = {
                 'opacity': opacity,
                 'style': 'wireframe' if wireframe else style,
                 'name': name,
                 'rgb': is_rgb,
+                'show_scalar_bar': show_scalar_bar,
                 'reset_camera': kwargs.pop('reset_camera', False),
                 'render': kwargs.pop('render', False),
             }
@@ -399,14 +401,33 @@ class VTKViewport(QWidget):
             if isinstance(cmap, str) and cmap in get_available_colormaps():
                 cmap_resolved = ListedColormap(get_colormap_lut(cmap))
 
+            show_scalar_bar = kwargs.pop('show_scalar_bar', False)
+            user_sbar_args = kwargs.pop('scalar_bar_args', None)
             vol_kwargs: Dict[str, Any] = {
                 'cmap': cmap_resolved,
                 'opacity': opacity,
                 'mapper': mapper,
                 'name': name,
+                'show_scalar_bar': show_scalar_bar,
                 'reset_camera': kwargs.pop('reset_camera', False),
                 'render': kwargs.pop('render', False),
             }
+            if show_scalar_bar:
+                sbar_args: Dict[str, Any] = {
+                    'title': 'Значение',
+                    'color': '#e4e4e7',
+                    'title_font_size': 13,
+                    'label_font_size': 11,
+                    'width': 0.055,
+                    'height': 0.35,
+                    'position_x': 0.91,
+                    'position_y': 0.06,
+                    'n_labels': 5,
+                    'shadow': True,
+                }
+                if isinstance(user_sbar_args, dict):
+                    sbar_args.update(user_sbar_args)
+                vol_kwargs['scalar_bar_args'] = sbar_args
             vol_kwargs.update(kwargs)
             actor = self.plotter.add_volume(grid, **vol_kwargs)
             self._actors[name] = actor

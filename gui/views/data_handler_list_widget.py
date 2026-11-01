@@ -6,7 +6,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QWidget, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-    QPushButton, QMenu, QDockWidget
+    QPushButton, QMenu, QDockWidget, QSizePolicy
 )
 
 from gui.viewmodels.data_handler_viewmodel import (
@@ -36,7 +36,7 @@ class DataHandlerListWidget(QDockWidget):
         data_manager_vm: Optional[DataManagerViewModel] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
-        super().__init__("Обработчики данных", parent)
+        super().__init__("Обработчики", parent)
         self.setObjectName("DockDataHandlerList")
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
 
@@ -56,6 +56,9 @@ class DataHandlerListWidget(QDockWidget):
 
         # 1. Плоский список обработчиков данных
         self.list_widget = QListWidget(container)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list_widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list_widget.itemChanged.connect(self._on_item_changed)
         self.list_widget.itemClicked.connect(self._on_item_clicked)
@@ -67,20 +70,21 @@ class DataHandlerListWidget(QDockWidget):
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(4)
 
-        self.btn_add = QPushButton("+ Добавить", container)
+        self.btn_add = QPushButton("➕ Добавить ▾", container)
         self.btn_add.setStyleSheet("padding: 4px;")
         self._setup_add_menu()
-        btn_layout.addWidget(self.btn_add)
+        btn_layout.addWidget(self.btn_add, 1)
 
-        self.btn_remove = QPushButton("- Удалить", container)
+        self.btn_remove = QPushButton("🗑 Удалить", container)
         self.btn_remove.setStyleSheet("padding: 4px;")
         self.btn_remove.clicked.connect(self._on_remove_clicked)
-        btn_layout.addWidget(self.btn_remove)
+        btn_layout.addWidget(self.btn_remove, 0)
 
         layout.addLayout(btn_layout)
 
         # 3. Кнопка общих настроек DataManager (HDF5, буфер)
         self.btn_manager_settings = QPushButton("⚙ Параметры HDF5 / Буфера", container)
+        self.btn_manager_settings.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.btn_manager_settings.setStyleSheet("padding: 5px; font-weight: bold;")
         self.btn_manager_settings.clicked.connect(self._on_manager_settings_clicked)
         layout.addWidget(self.btn_manager_settings)

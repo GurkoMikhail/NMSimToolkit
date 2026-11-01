@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QComboBox,
-    QPushButton, QGroupBox, QDockWidget
+    QPushButton, QGroupBox, QDockWidget, QSizePolicy
 )
 
 from gui.viewmodels.procedure_viewmodel import (
@@ -29,7 +29,7 @@ class ProcedureSelectorWidget(QDockWidget):
     procedure_selected = Signal(object)  # BaseProcedureViewModel
 
     def __init__(self, scene_vm: Optional[Any] = None, parent: Optional[QWidget] = None) -> None:
-        super().__init__("Процедуры / Протоколы", parent)
+        super().__init__("Протокол", parent)
         self.setObjectName("DockProcedureSelector")
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
 
@@ -59,6 +59,9 @@ class ProcedureSelectorWidget(QDockWidget):
         sel_layout = QVBoxLayout(group_sel)
 
         self.combo_type = QComboBox(group_sel)
+        self.combo_type.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_type.setMinimumContentsLength(8)
+        self.combo_type.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_type.addItem("Пошаговое сканирование (Step-and-Shoot)", "StepAndShoot")
         self.combo_type.addItem("Пользовательский скан (Custom Sweep)", "CustomSweep")
         self.combo_type.currentIndexChanged.connect(self._on_type_changed)
@@ -75,7 +78,8 @@ class ProcedureSelectorWidget(QDockWidget):
         self.lbl_summary.setStyleSheet("color: #dcdcdc; font-size: 11px;")
         info_layout.addWidget(self.lbl_summary)
 
-        self.btn_inspect = QPushButton("⚙ Настроить параметры в инспекторе", group_info)
+        self.btn_inspect = QPushButton("⚙ Настроить в инспекторе", group_info)
+        self.btn_inspect.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.btn_inspect.setStyleSheet("padding: 6px; font-weight: bold;")
         self.btn_inspect.clicked.connect(self._on_inspect_clicked)
         info_layout.addWidget(self.btn_inspect)

@@ -10,6 +10,7 @@ import hepunits as units
 from core.other.typing_definitions import Float
 
 try:
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import (
         QApplication,
         QComboBox,
@@ -58,6 +59,7 @@ from gui.viewmodels.data_handler_viewmodel import (
 )
 from gui.views.procedure_selector_widget import ProcedureSelectorWidget
 from gui.views.property_inspector import PropertyInspector
+from gui.views.scene_tree_widget import SceneTreeWidget
 from gui.views.simulation_jobs_widget import SimulationJobsWidget
 from gui.views.inspectors import (
     BaseInspectorSection,
@@ -693,6 +695,101 @@ class TestInspectorSections(unittest.TestCase):
             self.assertEqual(proc_vm.zipped_variables["radius"], [290.0, 310.0, 330.0, 350.0])
         finally:
             session.close()
+
+    def test_property_inspector_compact_width_and_collapsible_sections(self) -> None:
+        """Проверка компактной ширины инспектора, контекстного баннера, сворачивания секций и ограничения кнопок привязки."""
+        inspector = PropertyInspector()
+
+        # Инспектор не должен раздувать минимальную ширину правой панели
+        self.assertLessEqual(inspector.minimumWidth(), 250)
+        self.assertEqual(inspector.scroll_area.horizontalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.assertFalse(inspector.empty_state_label.isHidden())
+        self.assertEqual(inspector.lbl_header_title.text(), "Объект не выбран")
+
+        vol_node = Volume(geometry=Box(40.0, 50.0, 60.0), material=self.water_mat, name="CompactBox")
+        vol_vm = VolumeViewModel(vol_node)
+        vol_vm.bindings["translation.x"] = "very_long_protocol_variable_name_for_gantry_translation_x"
+        inspector.set_target_viewmodel(vol_vm)
+
+        self.assertTrue(inspector.empty_state_label.isHidden())
+        self.assertEqual(inspector.lbl_header_title.text(), "CompactBox")
+        self.assertIn("Volume", inspector.lbl_header_subtitle.text())
+
+        # Кнопка привязки с длинным именем переменной не должна раздувать строку по горизонтали
+        self.assertLessEqual(inspector.transform_section.spin_x.btn_bind.maximumWidth(), 120)
+
+        # Индивидуальное и групповое сворачивание/разворачивание секций
+        self.assertFalse(inspector.volume_section.is_collapsed)
+        inspector.volume_section.toggle_collapsed()
+        self.assertTrue(inspector.volume_section.is_collapsed)
+        self.assertFalse(inspector.volume_section.isHidden())
+        self.assertTrue(inspector.volume_section.title().startswith("▸ "))
+
+        inspector.btn_collapse_all.click()
+        self.assertTrue(inspector.general_section.is_collapsed)
+        self.assertTrue(inspector.transform_section.is_collapsed)
+        self.assertTrue(inspector.volume_section.is_collapsed)
+
+        inspector.btn_expand_all.click()
+        self.assertFalse(inspector.general_section.is_collapsed)
+        self.assertFalse(inspector.transform_section.is_collapsed)
+        self.assertFalse(inspector.volume_section.is_collapsed)
+        self.assertTrue(inspector.volume_section.title().startswith("▾ "))
+
+    def test_transform_section_reset_position_and_rotation_buttons(self) -> None:
+        """Проверка кнопок быстрого сброса позиции и ориентации в TransformInspectorSection."""
+        vol_node = Volume(geometry=Box(20.0, 20.0, 20.0), material=self.water_mat, name="TiltedBox")
+        vol_vm = VolumeViewModel(vol_node)
+        section = TransformInspectorSection()
+        section.bind_viewmodel(vol_vm)
+
+        section.spin_x.setValue(35.0)
+        section.spin_y.setValue(-20.0)
+        section.spin_z.setValue(110.0)
+        section.spin_rot_x.setValue(15.0)
+        section.spin_rot_y.setValue(30.0)
+        section.spin_rot_z.setValue(45.0)
+
+        section.btn_reset_pos.click()
+        self.assertAlmostEqual(section.spin_x.value(), 0.0)
+        self.assertAlmostEqual(section.spin_y.value(), 0.0)
+        self.assertAlmostEqual(section.spin_z.value(), 0.0)
+        self.assertAlmostEqual(section.spin_rot_x.value(), 15.0, places=3)
+
+        section.btn_reset_rot.click()
+        self.assertAlmostEqual(section.spin_rot_x.value(), 0.0, places=3)
+        self.assertAlmostEqual(section.spin_rot_y.value(), 0.0, places=3)
+        self.assertAlmostEqual(section.spin_rot_z.value(), 0.0, places=3)
+
+    def test_scene_tree_widget_live_filter_and_collapse(self) -> None:
+        """Проверка живой фильтрации узлов по имени и сворачивания иерархии в SceneTreeWidget."""
+        root = CompositeNode(name="World")
+        scene_vm = SceneViewModel(root)
+        assert scene_vm.root_vm is not None
+
+        phantom_vm = VolumeViewModel(Volume(geometry=Box(10.0, 10.0, 10.0), material=self.water_mat, name="WaterPhantom"))
+        detector_vm = VolumeViewModel(Volume(geometry=Box(5.0, 5.0, 5.0), material=self.lead_mat, name="CrystalDetector"))
+        scene_vm.add_node(scene_vm.root_vm, phantom_vm)
+        scene_vm.add_node(scene_vm.root_vm, detector_vm)
+
+        tree_widget = SceneTreeWidget()
+        tree_widget.set_scene_viewmodel(scene_vm)
+
+        root_item = tree_widget._item_map[id(scene_vm.root_vm)]
+        phantom_item = tree_widget._item_map[id(phantom_vm)]
+        detector_item = tree_widget._item_map[id(detector_vm)]
+
+        tree_widget.txt_filter.setText("crystal")
+        self.assertFalse(root_item.isHidden())
+        self.assertTrue(phantom_item.isHidden())
+        self.assertFalse(detector_item.isHidden())
+
+        tree_widget.txt_filter.setText("")
+        self.assertFalse(phantom_item.isHidden())
+        self.assertFalse(detector_item.isHidden())
+
+        tree_widget.btn_collapse_tree.click()
+        self.assertTrue(root_item.isExpanded())
 
 
 if __name__ == "__main__":

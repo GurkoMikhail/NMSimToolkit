@@ -27,29 +27,32 @@ class DataHandlerInspectorSection(BaseInspectorSection):
 
     def _init_ui(self) -> None:
         """Создает виджеты настройки различных типов обработчиков данных."""
-        form_layout = QFormLayout(self)
+        self.form_layout = QFormLayout(self)
 
         self.lbl_dh_type = QLabel()
-        form_layout.addRow("Тип:", self.lbl_dh_type)
+        self.lbl_dh_type.setWordWrap(True)
+        self.lbl_dh_type.setStyleSheet("font-weight: 600; color: #7cc4fa;")
+        self.form_layout.addRow("Тип:", self.lbl_dh_type)
 
         self.chk_dh_show_escaped = QCheckBox("Отображать вылетевшие треки")
         self.chk_dh_show_escaped.toggled.connect(self._on_dh_show_escaped_toggled)
-        form_layout.addRow(self.chk_dh_show_escaped)
+        self.form_layout.addRow(self.chk_dh_show_escaped)
 
         self.sensitive_volumes_editor = SensitiveVolumesEditorWidget(parent=self)
-        form_layout.addRow(self.sensitive_volumes_editor)
+        self.form_layout.addRow(self.sensitive_volumes_editor)
 
-        self.chk_dh_initial_states = QCheckBox("Сохранять начальные состояния фотонов")
+        self.chk_dh_initial_states = QCheckBox("Сохранять нач. состояния фотонов")
+        self.chk_dh_initial_states.setToolTip("Сохранять начальные состояния родительских фотонов в историю")
         self.chk_dh_initial_states.toggled.connect(self._on_dh_initial_states_toggled)
-        form_layout.addRow(self.chk_dh_initial_states)
+        self.form_layout.addRow(self.chk_dh_initial_states)
 
         self.txt_dh_grid_names = QLineEdit()
         self.txt_dh_grid_names.editingFinished.connect(self._on_dh_grid_names_edited)
-        form_layout.addRow("Сетки дозы (DoseGrids):", self.txt_dh_grid_names)
+        self.form_layout.addRow("Сетки дозы:", self.txt_dh_grid_names)
 
         self.txt_dh_shm_name = QLineEdit()
         self.txt_dh_shm_name.editingFinished.connect(self._on_dh_shm_name_edited)
-        form_layout.addRow("Имя SharedMemory:", self.txt_dh_shm_name)
+        self.form_layout.addRow("Буфер SHM:", self.txt_dh_shm_name)
 
     def set_scene_viewmodel(self, scene_vm: Optional[SceneViewModel]) -> None:
         """Передает ссылку на SceneViewModel в редактор чувствительных объемов."""
@@ -71,43 +74,41 @@ class DataHandlerInspectorSection(BaseInspectorSection):
         if not isinstance(view_model, BaseDataHandlerViewModel):
             return
 
-        self.lbl_dh_type.setText(view_model.name)
+        old_state = self._is_updating_ui
+        self._is_updating_ui = True
+        try:
+            self.lbl_dh_type.setText(view_model.name)
 
-        if isinstance(view_model, DirectStreamHandlerViewModel):
-            self.chk_dh_show_escaped.setVisible(True)
-            self.chk_dh_show_escaped.setChecked(bool(view_model.show_escaped_tracks))
-        else:
-            self.chk_dh_show_escaped.setVisible(False)
+            is_direct = isinstance(view_model, DirectStreamHandlerViewModel)
+            self.form_layout.setRowVisible(self.chk_dh_show_escaped, is_direct)
+            if is_direct:
+                self.chk_dh_show_escaped.setChecked(bool(view_model.show_escaped_tracks))
 
-        if isinstance(view_model, SensitiveVolumeHandlerViewModel):
-            self.sensitive_volumes_editor.setVisible(True)
-            self.sensitive_volumes_editor.set_viewmodel(view_model)
-        else:
-            self.sensitive_volumes_editor.setVisible(False)
-            self.sensitive_volumes_editor.set_viewmodel(None)
+            is_sv = isinstance(view_model, SensitiveVolumeHandlerViewModel)
+            self.form_layout.setRowVisible(self.sensitive_volumes_editor, is_sv)
+            self.sensitive_volumes_editor.set_viewmodel(view_model if is_sv else None)
 
-        if isinstance(view_model, HistoryAssemblerHandlerViewModel):
-            self.chk_dh_initial_states.setVisible(True)
-            self.chk_dh_initial_states.setChecked(bool(view_model.save_initial_states))
-        else:
-            self.chk_dh_initial_states.setVisible(False)
+            is_history = isinstance(view_model, HistoryAssemblerHandlerViewModel)
+            self.form_layout.setRowVisible(self.chk_dh_initial_states, is_history)
+            if is_history:
+                self.chk_dh_initial_states.setChecked(bool(view_model.save_initial_states))
 
-        if isinstance(view_model, DoseMapHandlerViewModel):
-            self.txt_dh_grid_names.setVisible(True)
-            self.txt_dh_shm_name.setVisible(True)
-            if not view_model.grid_names and self._scene_vm is not None:
-                grid_names = [
-                    node_vm.name
-                    for node_vm in self._scene_vm.all_nodes()
-                    if isinstance(node_vm, DoseGridViewModel)
-                ]
-                if grid_names:
-                    view_model.grid_names = grid_names
-            self.txt_dh_grid_names.setText(", ".join(view_model.grid_names))
-            self.txt_dh_shm_name.setText(view_model.shm_name)
-        else:
-            self.txt_dh_grid_names.setVisible(False)
-            self.txt_dh_shm_name.setVisible(False)
+            is_dose = isinstance(view_model, DoseMapHandlerViewModel)
+            self.form_layout.setRowVisible(self.txt_dh_grid_names, is_dose)
+            self.form_layout.setRowVisible(self.txt_dh_shm_name, is_dose)
+            if is_dose:
+                if not view_model.grid_names and self._scene_vm is not None:
+                    grid_names = [
+                        node_vm.name
+                        for node_vm in self._scene_vm.all_nodes()
+                        if isinstance(node_vm, DoseGridViewModel)
+                    ]
+                    if grid_names:
+                        view_model.grid_names = grid_names
+                self.txt_dh_grid_names.setText(", ".join(view_model.grid_names))
+                self.txt_dh_shm_name.setText(view_model.shm_name)
+        finally:
+            self._is_updating_ui = old_state
 
     def _on_dh_show_escaped_toggled(self, checked: bool) -> None:
         """Обновляет флаг отображения вылетевших треков в DirectStreamHandlerViewModel."""

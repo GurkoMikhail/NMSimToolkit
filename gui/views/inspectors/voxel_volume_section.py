@@ -1,7 +1,7 @@
 """
 Секция параметров воксельного фантома (WoodcockVoxelVolume / VoxelVolumeViewModel).
 """
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 import numpy as np
 from PySide6.QtCore import Qt
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -41,28 +42,47 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
 
     def _init_ui(self) -> None:
         """Создает элементы управления файлом фантома, шагом вокселя, палитрой и таблицей NIST."""
-        form_layout = QFormLayout(self)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(8, 12, 8, 8)
+        root_layout.setSpacing(6)
+
+        form_layout = QFormLayout()
+        form_layout.setContentsMargins(0, 0, 0, 2)
+        form_layout.setHorizontalSpacing(8)
+        form_layout.setVerticalSpacing(6)
 
         self.txt_voxel_path = QLineEdit()
         self.txt_voxel_path.setReadOnly(True)
-        self.btn_browse_voxel = QPushButton("Обзор...")
+        self.btn_browse_voxel = QPushButton("…")
+        self.btn_browse_voxel.setFixedWidth(28)
+        self.btn_browse_voxel.setToolTip("Выбрать файл воксельного фантома...")
         self.btn_browse_voxel.clicked.connect(self._on_browse_phantom_file)
         path_layout = QHBoxLayout()
-        path_layout.addWidget(self.txt_voxel_path)
-        path_layout.addWidget(self.btn_browse_voxel)
+        path_layout.setContentsMargins(0, 0, 0, 0)
+        path_layout.setSpacing(4)
+        path_layout.addWidget(self.txt_voxel_path, 1)
+        path_layout.addWidget(self.btn_browse_voxel, 0)
         form_layout.addRow("Файл фантома:", path_layout)
 
         self.lbl_voxel_shape = QLabel("–")
-        form_layout.addRow("Разрешение сетки:", self.lbl_voxel_shape)
+        form_layout.addRow("Разрешение:", self.lbl_voxel_shape)
+
+        lbl_voxel_step = QLabel("Шаг вокселей X × Y × Z (мм):")
+        lbl_voxel_step.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        form_layout.addRow(lbl_voxel_step)
 
         self.spin_voxel_size_x = self._create_voxel_spin()
         self.spin_voxel_size_y = self._create_voxel_spin()
         self.spin_voxel_size_z = self._create_voxel_spin()
-
-        voxel_box = QHBoxLayout()
-        for spin in (self.spin_voxel_size_x, self.spin_voxel_size_y, self.spin_voxel_size_z):
-            voxel_box.addWidget(spin)
-        form_layout.addRow("Шаг вокселей (X, Y, Z):", voxel_box)
+        form_layout.addRow(
+            self.create_vector_row(
+                [
+                    ("X", self.spin_voxel_size_x),
+                    ("Y", self.spin_voxel_size_y),
+                    ("Z", self.spin_voxel_size_z),
+                ]
+            )
+        )
 
         self.combo_colormap = QComboBox()
         self.combo_colormap.addItem("Physical Materials")
@@ -80,31 +100,41 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
         self.spin_opacity_thresh.setRange(0.0, 1.0)
         self.spin_opacity_thresh.setSingleStep(0.01)
         self.spin_opacity_thresh.setValue(0.05)
+        self.spin_opacity_thresh.setToolTip("Порог отсечения фона (Air Cutoff)")
         self.spin_opacity_thresh.valueChanged.connect(self._on_opacity_threshold_changed)
-        form_layout.addRow("Порог отсечения фона (Air Cutoff):", self.spin_opacity_thresh)
+        form_layout.addRow("Порог фона (Air):", self.spin_opacity_thresh)
 
         self.spin_max_opacity = QDoubleSpinBox()
         self.spin_max_opacity.setRange(0.0, 1.0)
         self.spin_max_opacity.setSingleStep(0.05)
         self.spin_max_opacity.setValue(0.40)
+        self.spin_max_opacity.setToolTip("Максимальная непрозрачность вокселей (Opacity)")
         self.spin_max_opacity.valueChanged.connect(self._on_max_opacity_changed)
-        form_layout.addRow("Непрозрачность (Opacity):", self.spin_max_opacity)
+        form_layout.addRow("Непрозрачность:", self.spin_max_opacity)
 
         self.combo_opacity_preset = QComboBox()
         for preset_label, preset_id in (
-            ("Отсечение фона (Air Cutoff)", "air_cutoff"),
+            ("Отсечение фона (Air)", "air_cutoff"),
             ("Линейный (Linear)", "linear"),
-            ("Мягкие ткани (Soft Tissue)", "soft_tissue"),
-            ("Рентген / Полупрозрачный (X-Ray)", "xray_translucent"),
+            ("Мягкие ткани (Tissue)", "soft_tissue"),
+            ("Рентген (X-Ray)", "xray_translucent"),
             ("Ступенчатый (Step)", "step"),
         ):
             self.combo_opacity_preset.addItem(preset_label, preset_id)
         self.combo_opacity_preset.currentIndexChanged.connect(self._on_opacity_preset_changed)
-        form_layout.addRow("Карта прозрачности:", self.combo_opacity_preset)
+        form_layout.addRow("Профиль прозр.:", self.combo_opacity_preset)
+        root_layout.addLayout(form_layout)
+
+        lbl_materials = QLabel("Сопоставление материалов NIST:")
+        lbl_materials.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        root_layout.addWidget(lbl_materials)
 
         self.tbl_material_mapping = QTableWidget()
         self.tbl_material_mapping.setColumnCount(3)
         self.tbl_material_mapping.setHorizontalHeaderLabels(["ID", "Цвет", "Материал NIST"])
+        self.tbl_material_mapping.verticalHeader().setVisible(False)
+        self.tbl_material_mapping.verticalHeader().setDefaultSectionSize(28)
+        self.tbl_material_mapping.horizontalHeader().setMinimumSectionSize(32)
         self.tbl_material_mapping.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
@@ -114,8 +144,8 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
         self.tbl_material_mapping.horizontalHeader().setSectionResizeMode(
             2, QHeaderView.ResizeMode.Stretch
         )
-        self.tbl_material_mapping.setMinimumHeight(150)
-        form_layout.addRow("Таблица материалов:", self.tbl_material_mapping)
+        self.tbl_material_mapping.setMinimumHeight(130)
+        root_layout.addWidget(self.tbl_material_mapping)
 
     def _create_voxel_spin(self) -> QDoubleSpinBox:
         """Создает спинбокс для размера вокселя по одной из осей."""
@@ -142,7 +172,9 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
         if not isinstance(view_model, VoxelVolumeViewModel):
             return
 
-        def _apply_vm_values() -> None:
+        old_state = self._is_updating_ui
+        self._is_updating_ui = True
+        try:
             self.txt_voxel_path.setText(str(view_model.file_path))
             self.lbl_voxel_shape.setText(
                 f"{view_model.dimensions[0]} × {view_model.dimensions[1]} × {view_model.dimensions[2]}"
@@ -162,58 +194,37 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
             if preset_idx >= 0:
                 self.combo_opacity_preset.setCurrentIndex(preset_idx)
             self._update_material_mapping_table()
-
-        self._run_ui_update(_apply_vm_values)
-
-    def _run_ui_update(self, callback: Callable[[], None]) -> None:
-        """Выполняет обновление виджетов с блокировкой обратных сигналов."""
-        self._is_updating_ui = True
-        try:
-            callback()
         finally:
-            self._is_updating_ui = False
+            self._is_updating_ui = old_state
 
     def on_property_changed_externally(self, prop_name: str, new_val: Any) -> None:
         """Точечно обновляет поля секции при внешнем изменении свойств VoxelVolumeViewModel."""
         if not isinstance(self._current_vm, VoxelVolumeViewModel):
             return
 
-        if prop_name == "colormap_name":
-            colormap_index = self.combo_colormap.findText(str(new_val))
-            if colormap_index >= 0:
-                def _apply_colormap() -> None:
+        self._is_updating_ui = True
+        try:
+            if prop_name == "colormap_name":
+                colormap_index = self.combo_colormap.findText(str(new_val))
+                if colormap_index >= 0:
                     self.combo_colormap.setCurrentIndex(colormap_index)
                     self._update_voxel_opacity_controls_state(str(new_val))
-
-                self._run_ui_update(_apply_colormap)
-        elif prop_name == "opacity_threshold":
-            self._set_spin_safe(self.spin_opacity_thresh, float(new_val))
-        elif prop_name == "max_opacity":
-            self._set_spin_safe(self.spin_max_opacity, float(new_val))
-        elif prop_name == "lod_factor":
-            def _apply_lod() -> None:
+            elif prop_name == "opacity_threshold":
+                self.spin_opacity_thresh.setValue(float(new_val))
+            elif prop_name == "max_opacity":
+                self.spin_max_opacity.setValue(float(new_val))
+            elif prop_name == "lod_factor":
                 self.slider_lod.setValue(int(round(float(new_val) * 5.0)))
-
-            self._run_ui_update(_apply_lod)
-        elif prop_name == "file_path":
-            dims = self._current_vm.dimensions
-
-            def _apply_file_path() -> None:
+            elif prop_name == "file_path":
+                dims = self._current_vm.dimensions
                 self.txt_voxel_path.setText(str(new_val))
                 self.lbl_voxel_shape.setText(f"{dims[0]} × {dims[1]} × {dims[2]}")
-
-            self._run_ui_update(_apply_file_path)
-        elif prop_name == "material_distribution":
-            self._update_material_mapping_table()
-        elif prop_name == "voxel_size":
-            self._update_voxel_size_fields(new_val)
-
-    def _set_spin_safe(self, spin: QDoubleSpinBox, val: float) -> None:
-        """Безопасно устанавливает значение спинбокса без вызова рекурсивных сигналов."""
-        def _apply_spin() -> None:
-            spin.setValue(val)
-
-        self._run_ui_update(_apply_spin)
+            elif prop_name == "material_distribution":
+                self._update_material_mapping_table()
+            elif prop_name == "voxel_size":
+                self._update_voxel_size_fields(new_val)
+        finally:
+            self._is_updating_ui = False
 
     def _update_voxel_size_fields(self, new_val: Any) -> None:
         """Обновляет три спинбокса шага вокселей по осям X, Y, Z."""
@@ -221,12 +232,13 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
             return
         volume_size = new_val if isinstance(new_val, (list, tuple, np.ndarray)) else self._current_vm.voxel_size
         if len(volume_size) >= 3:
-            def _apply_sizes() -> None:
+            self._is_updating_ui = True
+            try:
                 self.spin_voxel_size_x.setValue(float(volume_size[0]))
                 self.spin_voxel_size_y.setValue(float(volume_size[1]))
                 self.spin_voxel_size_z.setValue(float(volume_size[2]))
-
-            self._run_ui_update(_apply_sizes)
+            finally:
+                self._is_updating_ui = False
 
     def _update_voxel_opacity_controls_state(self, colormap_name: str) -> None:
         """Включает или отключает элементы настройки прозрачности в зависимости от палитры."""
@@ -393,6 +405,13 @@ class VoxelVolumeInspectorSection(BaseInspectorSection):
                 self.tbl_material_mapping.setItem(material_id, 1, color_item)
 
                 material_combo = QComboBox()
+                material_combo.setSizeAdjustPolicy(
+                    QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+                )
+                material_combo.setMinimumContentsLength(6)
+                combo_view = material_combo.view()
+                if combo_view is not None:
+                    combo_view.setMinimumWidth(220)
                 material_combo.addItems(all_materials)
                 found_index = material_combo.findText(material.name)
                 if found_index >= 0:

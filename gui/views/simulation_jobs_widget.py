@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSpinBox, QPushButton,
     QTableWidget, QTableWidgetItem, QHeaderView, QRadioButton, QButtonGroup,
-    QProgressBar, QDockWidget
+    QProgressBar, QDockWidget, QSizePolicy
 )
 
 _logger = logging.getLogger(__name__)
@@ -50,8 +50,9 @@ class SimulationJobsWidget(QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
 
-        # 1. Верхняя панель управления пулом
+        # 1. Верхняя приборная строка управления пулом и сводки задач
         top_layout = QHBoxLayout()
+        top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(8)
 
         top_layout.addWidget(QLabel("Процессов в пуле:", container))
@@ -62,19 +63,27 @@ class SimulationJobsWidget(QDockWidget):
         self.spin_pool_size.valueChanged.connect(self.pool_size_changed)
         top_layout.addWidget(self.spin_pool_size)
 
-        top_layout.addStretch()
-        layout.addLayout(top_layout)
-
-        # Информационная строка состояния
         self.lbl_status = QLabel("Задачи не сгенерированы", container)
-        self.lbl_status.setStyleSheet("color: #aaaaaa; font-size: 11px;")
-        layout.addWidget(self.lbl_status)
+        self.lbl_status.setWordWrap(False)
+        self.lbl_status.setStyleSheet("color: #9ca3af; font-size: 11px; margin-left: 8px;")
+        top_layout.addWidget(self.lbl_status, 1)
+
+        layout.addLayout(top_layout)
 
         # 2. Таблица задач
         self.table = QTableWidget(0, 6, container)
-        self.table.setHorizontalHeaderLabels(["№", "Фокус", "Параметры ракурса", "Статус", "Прогресс", "Предпросмотр"])
+        self.table.setMinimumWidth(220)
+        self.table.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.table.setHorizontalHeaderLabels(["№", "🎯", "Параметры ракурса", "Статус", "Прогресс", "Вид"])
+        focus_hdr = self.table.horizontalHeaderItem(1)
+        if focus_hdr is not None:
+            focus_hdr.setToolTip("Фокус глубокой инспекции (3D-треки и потоковая телеметрия)")
+        preview_hdr = self.table.horizontalHeaderItem(5)
+        if preview_hdr is not None:
+            preview_hdr.setToolTip("Предпросмотр положения детекторов для ракурса в 3D-вьюпорте")
         horiz_header = self.table.horizontalHeader()
         if horiz_header is not None:
+            horiz_header.setMinimumSectionSize(28)
             horiz_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
             horiz_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
             horiz_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -84,6 +93,7 @@ class SimulationJobsWidget(QDockWidget):
         vert_header = self.table.verticalHeader()
         if vert_header is not None:
             vert_header.setVisible(False)
+            vert_header.setDefaultSectionSize(25)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemSelectionChanged.connect(self._on_table_selection_changed)
@@ -182,13 +192,12 @@ class SimulationJobsWidget(QDockWidget):
             pbar.setRange(0, 100)
             pbar.setValue(0)
             pbar.setTextVisible(True)
-            pbar.setStyleSheet("QProgressBar { max-height: 14px; text-align: center; }")
             self._progress_bars[row_idx] = pbar
             self.table.setCellWidget(row_idx, 4, pbar)
 
             # Кнопка предпросмотра в 3D
-            btn_preview = QPushButton("👁 Предпросмотр")
-            btn_preview.setStyleSheet("padding: 2px 6px; font-size: 11px;")
+            btn_preview = QPushButton("👁\uFE0E")
+            btn_preview.setToolTip("Предпросмотр положения детекторов для этого ракурса в 3D-вьюпорте")
             btn_preview.clicked.connect(lambda _, idx=row_idx: self._on_preview_clicked(idx))
             self.table.setCellWidget(row_idx, 5, btn_preview)
 

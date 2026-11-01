@@ -10,15 +10,27 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
     QWidget,
 )
 
+from gui.viewmodels.nodes.collimator_vm import CollimatorViewModel
 from gui.viewmodels.nodes.dose_grid_vm import DoseGridViewModel
 from gui.viewmodels.nodes.gamma_camera_vm import GammaCameraViewModel
 from gui.viewmodels.nodes.volume_vm import VolumeViewModel
+from gui.viewmodels.nodes.voxel_volume_vm import VoxelVolumeViewModel
 from gui.views.inspectors.base_section import BaseInspectorSection
+
+_BOUNDED_PARENT_TYPES = (
+    VolumeViewModel,
+    GammaCameraViewModel,
+    VoxelVolumeViewModel,
+    CollimatorViewModel,
+)
 
 
 class DoseGridInspectorSection(BaseInspectorSection):
@@ -35,19 +47,32 @@ class DoseGridInspectorSection(BaseInspectorSection):
         form_layout = QFormLayout(self)
 
         self.btn_fit_dose_grid_to_parent = QPushButton("⇲ Подогнать размер под родителя")
+        self.btn_fit_dose_grid_to_parent.setMinimumWidth(80)
+        self.btn_fit_dose_grid_to_parent.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
         self.btn_fit_dose_grid_to_parent.setToolTip(
             "Автоматически адаптирует размеры сетки дозы под BoundingBox родительского узла сцены"
         )
         self.btn_fit_dose_grid_to_parent.clicked.connect(self._on_fit_dose_grid_to_parent)
         form_layout.addRow(self.btn_fit_dose_grid_to_parent)
 
+        lbl_dims = QLabel("Габариты сетки X × Y × Z (мм):")
+        lbl_dims.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        form_layout.addRow(lbl_dims)
+
         self.spin_dose_grid_size_x = self._create_size_spinbox(self._on_dose_grid_size_changed)
         self.spin_dose_grid_size_y = self._create_size_spinbox(self._on_dose_grid_size_changed)
         self.spin_dose_grid_size_z = self._create_size_spinbox(self._on_dose_grid_size_changed)
-
-        form_layout.addRow("Размер X (мм):", self.spin_dose_grid_size_x)
-        form_layout.addRow("Размер Y (мм):", self.spin_dose_grid_size_y)
-        form_layout.addRow("Размер Z (мм):", self.spin_dose_grid_size_z)
+        form_layout.addRow(
+            self.create_vector_row(
+                [
+                    ("X", self.spin_dose_grid_size_x),
+                    ("Y", self.spin_dose_grid_size_y),
+                    ("Z", self.spin_dose_grid_size_z),
+                ]
+            )
+        )
 
         self.spin_dose_grid_voxel = QDoubleSpinBox()
         self.spin_dose_grid_voxel.setRange(0.1, 100.0)
@@ -67,12 +92,14 @@ class DoseGridInspectorSection(BaseInspectorSection):
         form_layout.addRow("Точность (dtype):", self.combo_dose_grid_dtype)
 
         self.lbl_dose_grid_shape = QLabel("–")
+        self.lbl_dose_grid_shape.setWordWrap(True)
         self.lbl_dose_grid_shape.setToolTip("Разрешение воксельной сетки (Nx × Ny × Nz)")
-        form_layout.addRow("Разрешение сетки:", self.lbl_dose_grid_shape)
+        form_layout.addRow("Разрешение:", self.lbl_dose_grid_shape)
 
         self.lbl_dose_grid_memory = QLabel("–")
+        self.lbl_dose_grid_memory.setWordWrap(True)
         self.lbl_dose_grid_memory.setToolTip("Оценка расхода оперативной памяти RAM для сетки")
-        form_layout.addRow("Расход памяти RAM:", self.lbl_dose_grid_memory)
+        form_layout.addRow("Память RAM:", self.lbl_dose_grid_memory)
 
         self.chk_dose_grid_active = QCheckBox("Активна для накопления дозы")
         self.chk_dose_grid_active.setChecked(True)
@@ -108,7 +135,7 @@ class DoseGridInspectorSection(BaseInspectorSection):
             self._update_dose_grid_metrics()
 
             parent_vm = self._current_vm.parent_vm
-            if isinstance(parent_vm, (VolumeViewModel, GammaCameraViewModel)):
+            if isinstance(parent_vm, _BOUNDED_PARENT_TYPES):
                 self.btn_fit_dose_grid_to_parent.setEnabled(True)
                 self.btn_fit_dose_grid_to_parent.setText(f"⇲ Подогнать под {parent_vm.name}")
             else:
@@ -121,38 +148,27 @@ class DoseGridInspectorSection(BaseInspectorSection):
         """Обновляет поля UI при внешнем изменении свойств сетки дозы."""
         if not isinstance(self._current_vm, DoseGridViewModel):
             return
-        if prop_name == "size":
-            grid_size = new_val if isinstance(new_val, (list, tuple, np.ndarray)) else self._current_vm.size
-            self._is_updating_ui = True
-            try:
+        old_state = self._is_updating_ui
+        self._is_updating_ui = True
+        try:
+            if prop_name == "size":
+                grid_size = new_val if isinstance(new_val, (list, tuple, np.ndarray)) else self._current_vm.size
                 self.spin_dose_grid_size_x.setValue(float(grid_size[0]))
                 self.spin_dose_grid_size_y.setValue(float(grid_size[1]))
                 self.spin_dose_grid_size_z.setValue(float(grid_size[2]))
                 self._update_dose_grid_metrics()
-            finally:
-                self._is_updating_ui = False
-        elif prop_name == "dose_voxel_size":
-            self._is_updating_ui = True
-            try:
+            elif prop_name == "dose_voxel_size":
                 self.spin_dose_grid_voxel.setValue(float(new_val))
                 self._update_dose_grid_metrics()
-            finally:
-                self._is_updating_ui = False
-        elif prop_name == "dtype":
-            self._is_updating_ui = True
-            try:
+            elif prop_name == "dtype":
                 self.combo_dose_grid_dtype.setCurrentText(str(new_val))
                 self._update_dose_grid_metrics()
-            finally:
-                self._is_updating_ui = False
-        elif prop_name in ("grid_shape", "memory_mb"):
-            self._update_dose_grid_metrics()
-        elif prop_name == "is_active":
-            self._is_updating_ui = True
-            try:
+            elif prop_name in ("grid_shape", "memory_mb"):
+                self._update_dose_grid_metrics()
+            elif prop_name == "is_active":
                 self.chk_dose_grid_active.setChecked(bool(new_val))
-            finally:
-                self._is_updating_ui = False
+        finally:
+            self._is_updating_ui = old_state
 
     def _update_dose_grid_metrics(self) -> None:
         """Расчет разрешения сетки вокселей и объема RAM для узла DoseGridViewModel."""
@@ -203,7 +219,7 @@ class DoseGridInspectorSection(BaseInspectorSection):
         if self._is_updating_ui or not isinstance(self._current_vm, DoseGridViewModel):
             return
         parent_vm = self._current_vm.parent_vm
-        if not isinstance(parent_vm, (VolumeViewModel, GammaCameraViewModel)):
+        if not isinstance(parent_vm, _BOUNDED_PARENT_TYPES):
             return
 
         bounding_box_size = parent_vm.local_bound

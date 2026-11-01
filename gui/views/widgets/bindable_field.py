@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLineEdit,
     QMenu,
+    QSizePolicy,
     QToolButton,
     QWidget,
 )
@@ -27,24 +28,29 @@ VariableCreatedCallback = Callable[[str], None]
 
 # CSS-стили для кнопки связывания, выпадающего меню и подсвеченного поля ввода
 DEFAULT_BIND_BUTTON_STYLE = (
-    "QToolButton { padding: 2px 4px; border: 1px solid #3c3c3c; border-radius: 3px; "
-    "background: #252526; color: #cccccc; }\n"
-    "QToolButton:hover { background: #3e3e42; }"
+    "QToolButton { padding: 2px 3px; border: 1px solid #3e3e46; border-radius: 4px; "
+    "background: #2b2b30; color: #b8b8c0; }\n"
+    "QToolButton:hover { background: #383840; border-color: #52525c; color: #ffffff; }\n"
+    "QToolButton::menu-button { width: 0px; border: none; }\n"
+    "QToolButton::menu-indicator { image: none; width: 0px; }"
 )
 
 ACTIVE_BIND_BUTTON_STYLE = (
-    "QToolButton { padding: 2px 6px; border: 1px solid #007acc; border-radius: 3px; "
-    "background: #0e639c; color: #ffffff; font-weight: bold; }\n"
-    "QToolButton:hover { background: #1177bb; }"
+    "QToolButton { padding: 2px 6px; border: 1px solid #1f8ad2; border-radius: 4px; "
+    "background: #0e639c; color: #ffffff; font-weight: 600; font-size: 11px; }\n"
+    "QToolButton:hover { background: #1177bb; border-color: #3daee9; }\n"
+    "QToolButton::menu-button { width: 0px; border: none; }\n"
+    "QToolButton::menu-indicator { image: none; width: 0px; }"
 )
 
 POPUP_MENU_STYLE = (
-    "QMenu { background-color: #252526; color: #cccccc; border: 1px solid #3c3c3c; }\n"
-    "QMenu::item:selected { background-color: #094771; }"
+    "QMenu { background-color: #252528; color: #dcdce0; border: 1px solid #3e3e46; padding: 4px; }\n"
+    "QMenu::item { padding: 4px 16px; border-radius: 3px; }\n"
+    "QMenu::item:selected { background-color: #0e639c; color: #ffffff; }"
 )
 
 BOUND_SPIN_BOX_STYLE = (
-    "QDoubleSpinBox { border: 1px solid #007acc; background-color: #1e293b; color: #93c5fd; }"
+    "QDoubleSpinBox { border: 1px solid #1f8ad2; background-color: #192434; color: #7cc4fa; font-weight: 600; }"
 )
 
 _INTERMEDIATE_SPINBOX_PATTERN = re.compile(r"^[+-]?[\d.,eE+\-/*\sA-Za-zА-Яа-яЁё°μÅ]*$")
@@ -81,6 +87,8 @@ class UnitAwareDoubleSpinBox(QDoubleSpinBox):
         """Инициализирует спинбокс с поддержкой парсинга единиц измерения."""
         super().__init__(parent)
         self._explicit_unit: Optional[str] = None
+        self.setMinimumWidth(52)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         if default_unit is not None:
             self.set_default_unit(default_unit)
 
@@ -252,9 +260,10 @@ class BindableDoubleField(QWidget):
         unit: Optional[str],
     ) -> None:
         """Создает внутренние элементы управления и компоновку."""
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
 
         self.spin_box = UnitAwareDoubleSpinBox(self, default_unit=unit)
         self.spin_box.setRange(min_val, max_val)
@@ -266,6 +275,7 @@ class BindableDoubleField(QWidget):
 
         self.btn_bind = QToolButton(self)
         self.btn_bind.setText("🔗")
+        self.btn_bind.setFixedWidth(26)
         self.btn_bind.setToolTip("Связать свойство с переменной протокола сканирования")
         self.btn_bind.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_bind.setStyleSheet(DEFAULT_BIND_BUTTON_STYLE)
@@ -350,7 +360,10 @@ class BindableDoubleField(QWidget):
             return
         self.bound_variable = str_var
         self.spin_box.setReadOnly(True)
+        self.btn_bind.setMinimumWidth(28)
+        self.btn_bind.setMaximumWidth(116)
         self.btn_bind.setText(f"🔗 {str_var}")
+        self.btn_bind.setToolTip(f"Привязано к переменной: {str_var}\nНажмите для изменения или отвязки")
         self.btn_bind.setStyleSheet(ACTIVE_BIND_BUTTON_STYLE)
         self.spin_box.setStyleSheet(BOUND_SPIN_BOX_STYLE)
         self._rebuild_menu()
@@ -364,7 +377,9 @@ class BindableDoubleField(QWidget):
             return
         self.bound_variable = None
         self.spin_box.setReadOnly(False)
+        self.btn_bind.setFixedWidth(26)
         self.btn_bind.setText("🔗")
+        self.btn_bind.setToolTip("Связать свойство с переменной протокола сканирования")
         self.btn_bind.setStyleSheet(DEFAULT_BIND_BUTTON_STYLE)
         self.spin_box.setStyleSheet("")
         self._rebuild_menu()

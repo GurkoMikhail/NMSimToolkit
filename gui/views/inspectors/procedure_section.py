@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -50,7 +52,11 @@ class ProcedureInspectorSection(BaseInspectorSection):
         """Создает элементы управления протоколами сканирования и таблицами переменных."""
         proc_form = QFormLayout(self)
         self.lbl_proc_type = QLabel("ОФЭКТ (SPECT)")
-        proc_form.addRow("Тип протокола:", self.lbl_proc_type)
+        self.lbl_proc_type.setWordWrap(True)
+        self.lbl_proc_type.setStyleSheet(
+            "font-weight: 600; color: #7cc4fa; background: transparent; padding: 1px 0px;"
+        )
+        proc_form.addRow("Протокол:", self.lbl_proc_type)
 
         self.step_and_shoot_widget = self._build_step_and_shoot_ui()
         proc_form.addRow(self.step_and_shoot_widget)
@@ -61,18 +67,23 @@ class ProcedureInspectorSection(BaseInspectorSection):
     def _build_step_and_shoot_ui(self) -> QWidget:
         """Построение виджета параметров Step-and-Shoot и PET."""
         widget = QWidget()
-        sas_form = QFormLayout(widget)
+        self.sas_form = QFormLayout(widget)
+        sas_form = self.sas_form
         sas_form.setContentsMargins(0, 0, 0, 0)
+        sas_form.setHorizontalSpacing(8)
+        sas_form.setVerticalSpacing(6)
 
         self.spin_proc_steps = QSpinBox()
         self.spin_proc_steps.setRange(1, 1024)
         self.spin_proc_steps.setValue(32)
+        self.spin_proc_steps.setToolTip("Число дискретных угловых шагов поворота станины гантри (Steps)")
         self.spin_proc_steps.valueChanged.connect(self._on_proc_steps_changed)
-        sas_form.addRow("Число шагов (Steps):", self.spin_proc_steps)
+        sas_form.addRow("Шагов гантри:", self.spin_proc_steps)
 
         self.lbl_proc_total_views = QLabel("64")
-        self.lbl_proc_total_views.setStyleSheet("color: #a0c0ff; font-weight: bold;")
-        sas_form.addRow("Всего проекций (Total Views):", self.lbl_proc_total_views)
+        self.lbl_proc_total_views.setStyleSheet("color: #7cc4fa; font-weight: bold;")
+        self.lbl_proc_total_views.setToolTip("Общее число получаемых двумерных проекций (Steps × Гамма-камер)")
+        sas_form.addRow("Всего проекций:", self.lbl_proc_total_views)
 
         self.spin_proc_cameras = QSpinBox()
         self.spin_proc_cameras.setRange(1, 16)
@@ -90,7 +101,7 @@ class ProcedureInspectorSection(BaseInspectorSection):
         self.spin_proc_radius.bindingChanged.connect(
             lambda var_name: self._on_procedure_binding_changed("radius", var_name)
         )
-        sas_form.addRow("Радиус орбиты (мм):", self.spin_proc_radius)
+        sas_form.addRow("Радиус (мм):", self.spin_proc_radius)
 
         self.spin_proc_time = BindableDoubleField(
             min_val=0.001, max_val=3600.0, step=0.5, decimals=3, unit="s"
@@ -102,17 +113,21 @@ class ProcedureInspectorSection(BaseInspectorSection):
         self.spin_proc_time.bindingChanged.connect(
             lambda var_name: self._on_procedure_binding_changed("step_time", var_name)
         )
-        sas_form.addRow("Время на ракурс (с):", self.spin_proc_time)
+        sas_form.addRow("Экспозиция (с):", self.spin_proc_time)
 
         self.spin_proc_initial_time = QDoubleSpinBox()
         self.spin_proc_initial_time.setRange(0.0, 86400.0)
         self.spin_proc_initial_time.setSingleStep(1.0)
         self.spin_proc_initial_time.setDecimals(3)
         self.spin_proc_initial_time.setValue(0.0)
+        self.spin_proc_initial_time.setToolTip("Начальный момент времени исследования t₀ (секунды)")
         self.spin_proc_initial_time.valueChanged.connect(self._on_proc_initial_time_changed)
-        sas_form.addRow("Начальное время t₀ (с):", self.spin_proc_initial_time)
+        sas_form.addRow("Начало t₀ (с):", self.spin_proc_initial_time)
 
-        self.chk_proc_sequential_time = QCheckBox("Последовательный отсчет времени по шагам")
+        self.chk_proc_sequential_time = QCheckBox("Последовательный отсчет времени")
+        self.chk_proc_sequential_time.setToolTip(
+            "Автоматически накапливать время между угловыми шагами сканирования"
+        )
         self.chk_proc_sequential_time.setChecked(True)
         self.chk_proc_sequential_time.toggled.connect(self._on_proc_sequential_time_toggled)
         sas_form.addRow(self.chk_proc_sequential_time)
@@ -121,18 +136,18 @@ class ProcedureInspectorSection(BaseInspectorSection):
         self.spin_proc_start_angle.setRange(0.0, 360.0)
         self.spin_proc_start_angle.setValue(0.0)
         self.spin_proc_start_angle.valueChanged.connect(self._on_proc_start_angle_changed)
-        sas_form.addRow("Начальный угол (°):", self.spin_proc_start_angle)
+        sas_form.addRow("Нач. угол (°):", self.spin_proc_start_angle)
 
         self.spin_proc_end_angle = QDoubleSpinBox()
         self.spin_proc_end_angle.setRange(0.0, 720.0)
         self.spin_proc_end_angle.setValue(360.0)
         self.spin_proc_end_angle.valueChanged.connect(self._on_proc_end_angle_changed)
-        sas_form.addRow("Конечный угол (°):", self.spin_proc_end_angle)
+        sas_form.addRow("Кон. угол (°):", self.spin_proc_end_angle)
 
         self.combo_proc_head_mode = QComboBox()
         self.combo_proc_head_mode.addItems(["Симметричный (360°/N)", "L-режим (90°)", "Пользовательский"])
         self.combo_proc_head_mode.currentTextChanged.connect(self._on_proc_head_mode_changed)
-        sas_form.addRow("Конфигурация головок:", self.combo_proc_head_mode)
+        sas_form.addRow("Режим головок:", self.combo_proc_head_mode)
 
         self.txt_proc_head_angles = QLineEdit()
         self.txt_proc_head_angles.editingFinished.connect(self._on_proc_head_angles_edited)
@@ -149,13 +164,14 @@ class ProcedureInspectorSection(BaseInspectorSection):
         widget = QWidget()
         cs_layout = QVBoxLayout(widget)
         cs_layout.setContentsMargins(0, 0, 0, 0)
-        cs_layout.setSpacing(8)
+        cs_layout.setSpacing(6)
 
         # Временной интервал симуляции (start_time / stop_time) с поддержкой Property Binding
         self.grp_time_interval = QGroupBox("Временной интервал симуляции")
         time_form = QFormLayout(self.grp_time_interval)
-        time_form.setContentsMargins(4, 6, 4, 6)
-        time_form.setSpacing(4)
+        time_form.setContentsMargins(6, 10, 6, 6)
+        time_form.setHorizontalSpacing(8)
+        time_form.setVerticalSpacing(4)
 
         self.spin_start_time = BindableDoubleField(
             min_val=0.0, max_val=86400.0, step=1.0, decimals=3, unit="s"
@@ -167,7 +183,7 @@ class ProcedureInspectorSection(BaseInspectorSection):
         self.spin_start_time.bindingChanged.connect(
             lambda var_name: self._on_procedure_binding_changed("start_time", var_name)
         )
-        time_form.addRow("Начало кадра start_time (с):", self.spin_start_time)
+        time_form.addRow("Начало t_start (с):", self.spin_start_time)
 
         self.spin_stop_time = BindableDoubleField(
             min_val=0.001, max_val=86400.0, step=1.0, decimals=3, unit="s"
@@ -179,46 +195,57 @@ class ProcedureInspectorSection(BaseInspectorSection):
         self.spin_stop_time.bindingChanged.connect(
             lambda var_name: self._on_procedure_binding_changed("stop_time", var_name)
         )
-        time_form.addRow("Конец кадра stop_time (с):", self.spin_stop_time)
+        time_form.addRow("Конец t_stop (с):", self.spin_stop_time)
 
         cs_layout.addWidget(self.grp_time_interval)
 
         # Таблица Zipped-переменных
-        self.grp_zipped = QGroupBox("Связанные переменные ракурсов (Zipped Variables, K×M)")
+        self.grp_zipped = QGroupBox("Связанные переменные (Zipped K×M)")
         grp_zipped_layout = QVBoxLayout(self.grp_zipped)
-        grp_zipped_layout.setContentsMargins(4, 6, 4, 6)
-        grp_zipped_layout.setSpacing(4)
+        grp_zipped_layout.setContentsMargins(6, 10, 6, 6)
+        grp_zipped_layout.setSpacing(6)
 
         self.tbl_zipped_variables = QTableWidget(0, 0)
-        self.tbl_zipped_variables.setMinimumHeight(130)
+        self.tbl_zipped_variables.setMinimumHeight(120)
+        self.tbl_zipped_variables.horizontalHeader().setStretchLastSection(True)
+        self.tbl_zipped_variables.horizontalHeader().setMinimumSectionSize(68)
+        self.tbl_zipped_variables.verticalHeader().setDefaultSectionSize(24)
         self.tbl_zipped_variables.cellChanged.connect(self._on_zipped_cell_changed)
         grp_zipped_layout.addWidget(self.tbl_zipped_variables)
 
-        btn_layout = QHBoxLayout()
-        self.btn_add_zipped_col = QPushButton("➕ Переменная (столбец)")
+        btn_grid = QGridLayout()
+        btn_grid.setContentsMargins(0, 0, 0, 0)
+        btn_grid.setSpacing(4)
+
+        self.btn_add_zipped_col = QPushButton("➕ Столбец")
+        self.btn_add_zipped_col.setToolTip("Добавить новую связанную переменную (столбец)")
         self.btn_add_zipped_col.clicked.connect(self._on_add_zipped_col_clicked)
-        self.btn_remove_zipped_col = QPushButton("🗑 Удалить столбец")
+
+        self.btn_remove_zipped_col = QPushButton("🗑 Столбец")
+        self.btn_remove_zipped_col.setToolTip("Удалить выбранный столбец переменной")
         self.btn_remove_zipped_col.clicked.connect(self._on_remove_zipped_col_clicked)
-        self.btn_add_zipped_row = QPushButton("➕ Шаг (строка)")
+
+        self.btn_add_zipped_row = QPushButton("➕ Шаг")
+        self.btn_add_zipped_row.setToolTip("Добавить новую строку (шаг сканирования)")
         self.btn_add_zipped_row.clicked.connect(self._on_add_zipped_row_clicked)
-        self.btn_remove_zipped_row = QPushButton("➖ Удалить шаг")
+
+        self.btn_remove_zipped_row = QPushButton("➖ Шаг")
+        self.btn_remove_zipped_row.setToolTip("Удалить выбранный шаг сканирования")
         self.btn_remove_zipped_row.clicked.connect(self._on_remove_zipped_row_clicked)
 
-        for btn in (
-            self.btn_add_zipped_col,
-            self.btn_remove_zipped_col,
-            self.btn_add_zipped_row,
-            self.btn_remove_zipped_row,
-        ):
-            btn_layout.addWidget(btn)
-        grp_zipped_layout.addLayout(btn_layout)
+        btn_grid.addWidget(self.btn_add_zipped_col, 0, 0)
+        btn_grid.addWidget(self.btn_remove_zipped_col, 0, 1)
+        btn_grid.addWidget(self.btn_add_zipped_row, 1, 0)
+        btn_grid.addWidget(self.btn_remove_zipped_row, 1, 1)
+
+        grp_zipped_layout.addLayout(btn_grid)
         cs_layout.addWidget(self.grp_zipped)
 
         # Сетки Grid-переменных
-        self.grp_grid = QGroupBox("Сетки декартова произведения (Grid Variables, N×1)")
+        self.grp_grid = QGroupBox("Сетки параметров (Grid N×1)")
         grp_grid_layout = QVBoxLayout(self.grp_grid)
-        grp_grid_layout.setContentsMargins(4, 6, 4, 6)
-        grp_grid_layout.setSpacing(4)
+        grp_grid_layout.setContentsMargins(6, 10, 6, 6)
+        grp_grid_layout.setSpacing(6)
 
         self.btn_add_grid_var = QPushButton("➕ Создать Grid-переменную")
         self.btn_add_grid_var.clicked.connect(self._on_add_grid_var_clicked)
@@ -343,13 +370,16 @@ class ProcedureInspectorSection(BaseInspectorSection):
 
     def _set_step_controls_visible(self, visible: bool) -> None:
         """Управляет видимостью специфичных для Step-and-Shoot угловых и временных настроек."""
-        self.spin_proc_initial_time.setVisible(visible)
-        self.chk_proc_sequential_time.setVisible(visible)
-        self.spin_proc_start_angle.setVisible(visible)
-        self.spin_proc_end_angle.setVisible(visible)
-        self.combo_proc_head_mode.setVisible(visible)
-        self.txt_proc_head_angles.setVisible(visible)
-        self.chk_proc_endpoint.setVisible(visible)
+        for ctrl in (
+            self.spin_proc_initial_time,
+            self.chk_proc_sequential_time,
+            self.spin_proc_start_angle,
+            self.spin_proc_end_angle,
+            self.combo_proc_head_mode,
+            self.txt_proc_head_angles,
+            self.chk_proc_endpoint,
+        ):
+            self.sas_form.setRowVisible(ctrl, visible)
 
     def _populate_custom_variables_table(self, procedure_vm: CustomSweepProcedureViewModel) -> None:
         """Заполнение таблиц Zipped и Grid варьируемых переменных."""
@@ -427,6 +457,7 @@ class ProcedureInspectorSection(BaseInspectorSection):
                 if is_ro:
                     item.setToolTip("Стандартная переменная протокола: вычисляется из кинематических параметров")
                 tbl.setHorizontalHeaderItem(col_idx, item)
+                tbl.horizontalHeader().setSectionResizeMode(col_idx, QHeaderView.ResizeMode.Stretch)
 
                 val_list = zipped_dict.get(col_name, [])
                 for row_idx in range(rows):
@@ -491,7 +522,7 @@ class ProcedureInspectorSection(BaseInspectorSection):
             self._populate_zipped_table(self._current_vm)
 
     def _on_proc_cameras_changed(self, cam_count: int) -> None:
-        """Обновляет число гамма-камер в StepAndShootProcedureViewModel."""
+        """Обновляет число гамма-камер / детекторных головок в протоколе исследования."""
         if not self._is_updating_ui and isinstance(self._current_vm, StepAndShootProcedureViewModel):
             self._current_vm.gamma_cameras = cam_count
             self._is_updating_ui = True
@@ -499,6 +530,11 @@ class ProcedureInspectorSection(BaseInspectorSection):
             self.txt_proc_head_angles.setText(
                 ", ".join(f"{angle_val:.1f}" for angle_val in self._current_vm.head_angles)
             )
+            self._is_updating_ui = False
+        elif not self._is_updating_ui and isinstance(self._current_vm, PetProcedureViewModel):
+            self._current_vm.detector_heads = cam_count
+            self._is_updating_ui = True
+            self.lbl_proc_total_views.setText(str(cam_count))
             self._is_updating_ui = False
 
     def _on_proc_radius_changed(self, radius: float) -> None:

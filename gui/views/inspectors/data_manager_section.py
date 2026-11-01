@@ -34,18 +34,26 @@ class DataManagerInspectorSection(BaseInspectorSection):
         dm_form = QFormLayout(self)
 
         fn_layout = QHBoxLayout()
+        fn_layout.setContentsMargins(0, 0, 0, 0)
+        fn_layout.setSpacing(4)
         self.txt_dm_filename = QLineEdit()
         self.txt_dm_filename.editingFinished.connect(self._on_dm_filename_edited)
-        btn_browse = QPushButton("Обзор...")
+        btn_browse = QPushButton("…")
+        btn_browse.setFixedWidth(28)
+        btn_browse.setToolTip("Выбрать выходной файл HDF5...")
+        btn_browse.setStyleSheet(
+            "QPushButton { background-color: #2c2c34; border: 1px solid #444450; color: #e4e4e7; padding: 2px 4px; }"
+            "QPushButton:hover { background-color: #3a3a46; border-color: #5c5c6c; color: #ffffff; }"
+        )
         btn_browse.clicked.connect(self._on_dm_browse_clicked)
-        fn_layout.addWidget(self.txt_dm_filename)
-        fn_layout.addWidget(btn_browse)
+        fn_layout.addWidget(self.txt_dm_filename, 1)
+        fn_layout.addWidget(btn_browse, 0)
         dm_form.addRow("Файл HDF5:", fn_layout)
 
         self.txt_dm_buffer_size = QLineEdit()
         self.txt_dm_buffer_size.setToolTip(self._BUFFER_SIZE_HINT)
         self.txt_dm_buffer_size.editingFinished.connect(self._on_dm_buffer_size_edited)
-        dm_form.addRow("Объём буфера записи:", self.txt_dm_buffer_size)
+        dm_form.addRow("Буфер записи:", self.txt_dm_buffer_size)
 
     def can_handle(self, view_model: Any) -> bool:
         """Проверяет, является ли модель представления диспетчером данных."""

@@ -172,43 +172,91 @@ class MainWindow(QMainWindow):
         self.jobs_widget = SimulationJobsWidget(parent=self)
 
     def _init_docks(self) -> None:
-        # 1. Левый док: Дерево сцены
+        # Настройка приоритета углов: левая и правая колонки занимают полную высоту окна (CAD/UE5-style)
+        self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setDockOptions(
+            QMainWindow.DockOption.AnimatedDocks
+            | QMainWindow.DockOption.AllowNestedDocks
+            | QMainWindow.DockOption.AllowTabbedDocks
+        )
+
+        # 1. Левый верхний док: Дерево сцены (всегда на виду)
         self.dock_tree = QDockWidget("Иерархия сцены", self)
+        self.dock_tree.setObjectName("DockSceneTree")
         self.dock_tree.setWidget(self.scene_tree)
         self.dock_tree.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_tree)
 
-        # 2. Левый док: Процедуры
+        # 2. Левый нижний док: Процедуры и Обработчики данных
         self.dock_procedures = self.procedure_selector
         self.dock_procedures.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_procedures)
-
-        # 3. Левый док: Обработчики данных
         self.dock_handlers = self.data_handler_list
         self.dock_handlers.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_handlers)
 
-        # Табификация доков слева
-        self.tabifyDockWidget(self.dock_tree, self.dock_procedures)
-        self.tabifyDockWidget(self.dock_procedures, self.dock_handlers)
-
-        # 4. Правый док: Инспектор свойств
+        # 3. Правый док (во всю высоту): Инспектор свойств объекта
         self.dock_inspector = QDockWidget("Свойства объекта", self)
+        self.dock_inspector.setObjectName("DockPropertyInspector")
         self.dock_inspector.setWidget(self.property_inspector)
         self.dock_inspector.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_inspector)
 
-        # 5. Правый док: Задачи симуляции (Jobs)
-        self.dock_jobs = self.jobs_widget
-        self.dock_jobs.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_jobs)
-        self.tabifyDockWidget(self.dock_inspector, self.dock_jobs)
-
-        # 6. Нижний док: Результаты и телеметрия
+        # 4. Нижние док-панели: Телеметрия и Задачи симуляции (Jobs)
         self.dock_results = QDockWidget("Телеметрия и результаты", self)
+        self.dock_results.setObjectName("DockResultsViewer")
         self.dock_results.setWidget(self.results_viewer)
         self.dock_results.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.dock_jobs = self.jobs_widget
+        self.dock_jobs.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+
+        self.reset_workspace_layout()
+
+    def _apply_default_dock_proportions(self) -> None:
+        """Задает сбалансированные стартовые пропорции ширины и высоты док-панелей."""
+        self.resizeDocks(
+            [self.dock_tree, self.dock_inspector],
+            [260, 320],
+            Qt.Orientation.Horizontal,
+        )
+        self.resizeDocks(
+            [self.dock_tree, self.dock_procedures],
+            [500, 320],
+            Qt.Orientation.Vertical,
+        )
+        self.resizeDocks(
+            [self.dock_results],
+            [250],
+            Qt.Orientation.Vertical,
+        )
+
+    def reset_workspace_layout(self) -> None:
+        """Восстанавливает эталонное расположение и пропорции всех док-панелей."""
+        for dock in (
+            self.dock_tree,
+            self.dock_procedures,
+            self.dock_handlers,
+            self.dock_inspector,
+            self.dock_results,
+            self.dock_jobs,
+        ):
+            dock.setFloating(False)
+            dock.show()
+
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_tree)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_procedures)
+        self.splitDockWidget(self.dock_tree, self.dock_procedures, Qt.Orientation.Vertical)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_handlers)
+        self.tabifyDockWidget(self.dock_procedures, self.dock_handlers)
+        self.dock_procedures.raise_()
+
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_inspector)
+
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_results)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_jobs)
+        self.tabifyDockWidget(self.dock_results, self.dock_jobs)
+        self.dock_results.raise_()
+
+        self._apply_default_dock_proportions()
 
     def _init_gizmo_actions(self) -> None:
         """Инициализация действий и элементов управления интерактивного манипулятора Gizmo."""
@@ -237,7 +285,7 @@ class MainWindow(QMainWindow):
         self.act_gizmo_scale.triggered.connect(lambda: self._set_gizmo_mode(GizmoMode.SCALE))
         self.gizmo_action_group.addAction(self.act_gizmo_scale)
 
-        self.act_gizmo_space = QAction("🌐 Мировые (Q)", self)
+        self.act_gizmo_space = QAction("⌖ Мировые (Q)", self)
         self.act_gizmo_space.setCheckable(True)
         self.act_gizmo_space.setShortcuts([QKeySequence(Qt.Key.Key_Q), QKeySequence("Й"), QKeySequence("й")])
         self.act_gizmo_space.setToolTip("Переключение системы координат: Мировая / Локальная (Q / Й)")
@@ -262,6 +310,7 @@ class MainWindow(QMainWindow):
         file_menu = menubar.addMenu("&Файл")
 
         act_new = QAction("&Новая сцена", self)
+        act_new.setShortcut(QKeySequence.StandardKey.New)
         act_new.triggered.connect(self._on_new_scene)
         file_menu.addAction(act_new)
 
@@ -283,13 +332,18 @@ class MainWindow(QMainWindow):
 
         # Меню Моделирование
         sim_menu = menubar.addMenu("&Моделирование")
-        self.act_run = QAction("▶ &Запуск", self)
-        self.act_pause = QAction("⏸ Пауза &пула", self)
-        self.act_resume = QAction("⏯ Возобновить п&ул", self)
-        self.act_pause_focused = QAction("⏸ Пауза &фокуса", self)
-        self.act_resume_focused = QAction("⏯ Возобновить фок&ус", self)
-        self.act_stop = QAction("⏹ &Остановить", self)
-        self.act_step = QAction("⏭ &Шаг фокуса", self)
+        self.act_run = QAction("▶  &Запуск", self)
+        self.act_run.setShortcut(QKeySequence(Qt.Key.Key_F5))
+        self.act_pause = QAction("❚❚ Пауза &пула", self)
+        self.act_pause.setShortcut(QKeySequence(Qt.Key.Key_F6))
+        self.act_resume = QAction("▶  Возобновить п&ул", self)
+        self.act_resume.setShortcut(QKeySequence(Qt.Key.Key_F6))
+        self.act_pause_focused = QAction("❚❚ Пауза &фокуса", self)
+        self.act_resume_focused = QAction("▶  Возобновить фок&ус", self)
+        self.act_stop = QAction("■  &Остановить", self)
+        self.act_stop.setShortcut(QKeySequence("Shift+F5"))
+        self.act_step = QAction("▶| &Шаг фокуса", self)
+        self.act_step.setShortcut(QKeySequence(Qt.Key.Key_F10))
 
         sim_menu.addAction(self.act_run)
         sim_menu.addAction(self.act_pause)
@@ -302,7 +356,8 @@ class MainWindow(QMainWindow):
         sim_menu.addAction(self.act_stop)
         sim_menu.addSeparator()
 
-        self.act_settings = QAction("⚙ &Параметры расчета...", self)
+        self.act_settings = QAction("☰  &Параметры...", self)
+        self.act_settings.setShortcut(QKeySequence("Ctrl+,"))
         self.act_settings.setToolTip("Настройка параметров моделирования, ОФЭКТ сканирования и треков")
         self.act_settings.triggered.connect(self._on_open_simulation_settings)
         sim_menu.addAction(self.act_settings)
@@ -351,6 +406,10 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.dock_inspector.toggleViewAction())
         view_menu.addAction(self.dock_jobs.toggleViewAction())
         view_menu.addAction(self.dock_results.toggleViewAction())
+        view_menu.addSeparator()
+        act_reset_layout = QAction("Сбросить компоновку панелей", self)
+        act_reset_layout.triggered.connect(self.reset_workspace_layout)
+        view_menu.addAction(act_reset_layout)
 
     def _init_toolbar(self) -> None:
         toolbar = QToolBar("Быстрый доступ", self)
@@ -409,7 +468,7 @@ class MainWindow(QMainWindow):
     def _init_statusbar(self) -> None:
         status = self.statusBar()
         self.lbl_status = QLabel("Статус: Готов (IDLE)")
-        status.addWidget(self.lbl_status)
+        status.addWidget(self.lbl_status, 1)
 
     def _connect_signals(self) -> None:
         # Связь выбора узла в дереве с инспектором и 3D-манипулятором
@@ -976,7 +1035,11 @@ class MainWindow(QMainWindow):
     def _on_pause_all(self) -> None:
         if self.orchestrator_session.is_running:
             self.orchestrator_session.pause_all()
-            self._update_action_states(running=True, paused=True)
+            self._update_action_states(
+                running=True,
+                paused=True,
+                focused_paused=self.orchestrator_session.is_focused_worker_paused,
+            )
             self.lbl_status.setText("Моделирование: весь пул приостановлен")
 
     def _on_resume_all(self) -> None:
@@ -1008,7 +1071,11 @@ class MainWindow(QMainWindow):
             self.orchestrator_session.step_focused_worker()
 
     def _on_session_paused(self) -> None:
-        self._update_action_states(running=True, paused=True)
+        self._update_action_states(
+            running=True,
+            paused=True,
+            focused_paused=self.orchestrator_session.is_focused_worker_paused,
+        )
         for row_idx in range(len(self.orchestrator_session.jobs)):
             self.jobs_widget.on_job_paused(row_idx, is_local=False)
 
@@ -1039,11 +1106,21 @@ class MainWindow(QMainWindow):
         self.act_run.setEnabled(not running)
         self.act_pause.setEnabled(running and not paused)
         self.act_resume.setEnabled(running and paused)
+        show_resume_pool = running and paused
+        self.act_pause.setVisible(not show_resume_pool)
+        self.act_resume.setVisible(show_resume_pool)
+        self.act_pause.setShortcut(QKeySequence(Qt.Key.Key_F6) if not show_resume_pool else QKeySequence())
+        self.act_resume.setShortcut(QKeySequence(Qt.Key.Key_F6) if show_resume_pool else QKeySequence())
+
         # Блокировка паузы фокуса при pool_size == 1
         can_pause_focused = running and not paused and not focused_paused and pool_size > 1
         can_resume_focused = running and not paused and focused_paused and pool_size > 1
+        show_resume_focused = running and focused_paused and pool_size > 1
         self.act_pause_focused.setEnabled(can_pause_focused)
         self.act_resume_focused.setEnabled(can_resume_focused)
+        self.act_pause_focused.setVisible(not show_resume_focused)
+        self.act_resume_focused.setVisible(show_resume_focused)
+
         self.act_stop.setEnabled(running)
         self.act_step.setEnabled(running and (paused or focused_paused or pool_size == 1))
         self.spin_preview_view.setEnabled(not running)
@@ -1377,7 +1454,7 @@ class MainWindow(QMainWindow):
         """Синхронизация кнопки системы координат при смене пространства манипулятора."""
         is_local = (space == GizmoSpace.LOCAL)
         self.act_gizmo_space.setChecked(is_local)
-        self.act_gizmo_space.setText("🌐 Локальные (Q)" if is_local else "🌐 Мировые (Q)")
+        self.act_gizmo_space.setText("⌖ Локальные (Q)" if is_local else "⌖ Мировые (Q)")
         self.lbl_status.setText(f"Манипулятор Gizmo: система координат {space.value.upper()}")
 
     def eventFilter(self, watched: Any, event: Any) -> bool:

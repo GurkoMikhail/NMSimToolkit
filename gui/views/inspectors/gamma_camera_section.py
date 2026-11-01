@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -27,6 +28,10 @@ class GammaCameraInspectorSection(BaseInspectorSection):
         """Создает элементы управления габаритами детекторной головки, кристалла и защиты."""
         form_layout = QFormLayout(self)
 
+        lbl_field = QLabel("Активное поле детектора X × Y (мм):")
+        lbl_field.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        form_layout.addRow(lbl_field)
+
         self.spin_detector_size_x = QDoubleSpinBox()
         self.spin_detector_size_x.setRange(10.0, 2000.0)
         self.spin_detector_size_x.setSingleStep(10.0)
@@ -39,22 +44,22 @@ class GammaCameraInspectorSection(BaseInspectorSection):
         self.spin_detector_size_y.setSuffix(" мм")
         self.spin_detector_size_y.valueChanged.connect(self._on_spect_detector_size_changed)
 
-        det_size_layout = QHBoxLayout()
-        det_size_layout.addWidget(QLabel("X:"))
-        det_size_layout.addWidget(self.spin_detector_size_x)
-        det_size_layout.addWidget(QLabel("Y:"))
-        det_size_layout.addWidget(self.spin_detector_size_y)
+        form_layout.addRow(
+            self.create_vector_row([("X", self.spin_detector_size_x), ("Y", self.spin_detector_size_y)])
+        )
 
         self.spin_detector_thickness = QDoubleSpinBox()
         self.spin_detector_thickness.setRange(0.1, 200.0)
         self.spin_detector_thickness.setSingleStep(0.5)
         self.spin_detector_thickness.setSuffix(" мм")
+        self.spin_detector_thickness.setToolTip("Толщина сцинтилляционного кристалла вдоль оси Z")
         self.spin_detector_thickness.valueChanged.connect(self._on_spect_detector_thickness_changed)
 
         self.spin_collimator_thickness = QDoubleSpinBox()
         self.spin_collimator_thickness.setRange(1.0, 300.0)
         self.spin_collimator_thickness.setSingleStep(1.0)
         self.spin_collimator_thickness.setSuffix(" мм")
+        self.spin_collimator_thickness.setToolTip("Толщина коллиматора вдоль оси Z")
         self.spin_collimator_thickness.valueChanged.connect(self._on_spect_collimator_thickness_changed)
 
         self.spin_cam_gap = QDoubleSpinBox()
@@ -62,6 +67,7 @@ class GammaCameraInspectorSection(BaseInspectorSection):
         self.spin_cam_gap.setSingleStep(0.5)
         self.spin_cam_gap.setValue(1.0)
         self.spin_cam_gap.setSuffix(" мм")
+        self.spin_cam_gap.setToolTip("Воздушный зазор между детектором и коллиматором")
         self.spin_cam_gap.valueChanged.connect(self._on_spect_cam_gap_changed)
 
         self.spin_cam_shielding = QDoubleSpinBox()
@@ -69,6 +75,7 @@ class GammaCameraInspectorSection(BaseInspectorSection):
         self.spin_cam_shielding.setSingleStep(1.0)
         self.spin_cam_shielding.setValue(20.0)
         self.spin_cam_shielding.setSuffix(" мм")
+        self.spin_cam_shielding.setToolTip("Толщина свинцовой защиты корпуса (Pb)")
         self.spin_cam_shielding.valueChanged.connect(self._on_spect_cam_shielding_changed)
 
         self.spin_cam_glass = QDoubleSpinBox()
@@ -76,17 +83,19 @@ class GammaCameraInspectorSection(BaseInspectorSection):
         self.spin_cam_glass.setSingleStep(1.0)
         self.spin_cam_glass.setValue(50.0)
         self.spin_cam_glass.setSuffix(" мм")
+        self.spin_cam_glass.setToolTip("Толщина заднего оптического световода (стекла)")
         self.spin_cam_glass.valueChanged.connect(self._on_spect_cam_glass_changed)
 
         self.lbl_housing_size = QLabel("-")
+        self.lbl_housing_size.setWordWrap(True)
+        self.lbl_housing_size.setStyleSheet("color: #9ca3af;")
 
-        form_layout.addRow("Активное поле детектора (X×Y):", det_size_layout)
-        form_layout.addRow("Толщина кристалла (Z):", self.spin_detector_thickness)
-        form_layout.addRow("Толщина коллиматора (Z):", self.spin_collimator_thickness)
-        form_layout.addRow("Зазор детектор-коллиматор:", self.spin_cam_gap)
-        form_layout.addRow("Толщина свинцовой защиты Pb:", self.spin_cam_shielding)
-        form_layout.addRow("Толщина оптического стекла:", self.spin_cam_glass)
-        form_layout.addRow("Габариты корпуса (X×Y×Z):", self.lbl_housing_size)
+        form_layout.addRow("Кристалл (Z):", self.spin_detector_thickness)
+        form_layout.addRow("Коллиматор (Z):", self.spin_collimator_thickness)
+        form_layout.addRow("Зазор:", self.spin_cam_gap)
+        form_layout.addRow("Защита Pb:", self.spin_cam_shielding)
+        form_layout.addRow("Световод:", self.spin_cam_glass)
+        form_layout.addRow("Габариты:", self.lbl_housing_size)
 
     def can_handle(self, view_model: Any) -> bool:
         """Проверяет, является ли модель представления гамма-камерой GammaCameraViewModel."""

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -54,30 +55,59 @@ class SourceInspectorSection(BaseInspectorSection):
 
     def _init_ui(self) -> None:
         """Создает элементы управления спектром, активностью, полураспадом и распределением источника."""
-        form_layout = QFormLayout(self)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(8, 12, 8, 8)
+        root_layout.setSpacing(6)
+
+        top_form = QFormLayout()
+        top_form.setContentsMargins(0, 0, 0, 0)
+        top_form.setHorizontalSpacing(8)
+        top_form.setVerticalSpacing(6)
 
         self.combo_rad_type = QComboBox()
         self.combo_rad_type.addItems(["Gamma", "Beta", "Positron", "Alpha"])
         self.combo_rad_type.currentTextChanged.connect(self._on_source_rad_type_changed)
-        form_layout.addRow("Тип излучения:", self.combo_rad_type)
+        top_form.addRow("Тип излучения:", self.combo_rad_type)
+        root_layout.addLayout(top_form)
+
+        # Заголовок и компактный тулбар спектра
+        spectrum_header = QHBoxLayout()
+        spectrum_header.setContentsMargins(0, 2, 0, 0)
+        spectrum_header.setSpacing(4)
+        lbl_spec = QLabel("Спектр излучения:")
+        lbl_spec.setStyleSheet("color: #9ca3af; font-weight: 600; font-size: 11px;")
+        spectrum_header.addWidget(lbl_spec)
+        spectrum_header.addStretch()
+
+        self.btn_add_spectrum_line = QPushButton("➕ Пик")
+        self.btn_add_spectrum_line.setToolTip("Добавить новую спектральную линию")
+        self.btn_add_spectrum_line.setStyleSheet("padding: 2px 8px; font-size: 11px;")
+        self.btn_add_spectrum_line.clicked.connect(self._on_add_spectrum_row)
+        self.btn_remove_spectrum_line = QPushButton("➖")
+        self.btn_remove_spectrum_line.setFixedWidth(28)
+        self.btn_remove_spectrum_line.setToolTip("Удалить выбранную линию спектра")
+        self.btn_remove_spectrum_line.setStyleSheet("padding: 2px 4px; font-size: 11px;")
+        self.btn_remove_spectrum_line.clicked.connect(self._on_remove_spectrum_row)
+        spectrum_header.addWidget(self.btn_add_spectrum_line)
+        spectrum_header.addWidget(self.btn_remove_spectrum_line)
+        root_layout.addLayout(spectrum_header)
 
         self.tbl_source_spectrum = QTableWidget(0, 2)
-        self.tbl_source_spectrum.setHorizontalHeaderLabels(["Энергия (кэВ)", "Вес / Доля"])
+        self.tbl_source_spectrum.setHorizontalHeaderLabels(["Энергия (кэВ)", "Вес (доля)"])
+        self.tbl_source_spectrum.horizontalHeader().setStretchLastSection(True)
         self.tbl_source_spectrum.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tbl_source_spectrum.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.tbl_source_spectrum.setMinimumHeight(120)
+        self.tbl_source_spectrum.verticalHeader().setVisible(False)
+        self.tbl_source_spectrum.verticalHeader().setDefaultSectionSize(24)
+        self.tbl_source_spectrum.setMinimumHeight(96)
+        self.tbl_source_spectrum.setMaximumHeight(150)
         self.tbl_source_spectrum.cellChanged.connect(self._on_spectrum_cell_changed)
+        root_layout.addWidget(self.tbl_source_spectrum)
 
-        spectrum_btn_layout = QHBoxLayout()
-        self.btn_add_spectrum_line = QPushButton("➕ Добавить пик")
-        self.btn_add_spectrum_line.clicked.connect(self._on_add_spectrum_row)
-        self.btn_remove_spectrum_line = QPushButton("➖ Удалить")
-        self.btn_remove_spectrum_line.clicked.connect(self._on_remove_spectrum_row)
-        spectrum_btn_layout.addWidget(self.btn_add_spectrum_line)
-        spectrum_btn_layout.addWidget(self.btn_remove_spectrum_line)
-
-        form_layout.addRow("Спектр излучения:", self.tbl_source_spectrum)
-        form_layout.addRow("", spectrum_btn_layout)
+        form_layout = QFormLayout()
+        form_layout.setContentsMargins(0, 2, 0, 0)
+        form_layout.setHorizontalSpacing(8)
+        form_layout.setVerticalSpacing(6)
 
         self.spin_source_activity = BindableDoubleField(
             min_val=0.001,
@@ -99,28 +129,40 @@ class SourceInspectorSection(BaseInspectorSection):
         self.spin_source_half_life.setRange(0.0, 100000.0)
         self.spin_source_half_life.setSingleStep(1.0)
         self.spin_source_half_life.setValue(6.0)
+        self.spin_source_half_life.setToolTip("Период полураспада радионуклида (часы)")
         self.spin_source_half_life.valueChanged.connect(self._on_source_half_life_changed)
-        form_layout.addRow("Период полураспада (ч):", self.spin_source_half_life)
+        form_layout.addRow("Полураспад T½ (ч):", self.spin_source_half_life)
 
         self.spin_source_voxel_size = QDoubleSpinBox()
         self.spin_source_voxel_size.setRange(0.0, 100.0)
         self.spin_source_voxel_size.setSingleStep(0.5)
         self.spin_source_voxel_size.setValue(4.0)
         self.spin_source_voxel_size.setSuffix(" мм")
+        self.spin_source_voxel_size.setToolTip("Шаг вокселя 3D-распределения активности источника")
         self.spin_source_voxel_size.valueChanged.connect(self._on_source_voxel_size_changed)
-        form_layout.addRow("Шаг вокселя источника:", self.spin_source_voxel_size)
+        form_layout.addRow("Шаг вокселя:", self.spin_source_voxel_size)
 
         self.txt_source_path = QLineEdit()
         self.txt_source_path.setReadOnly(True)
-        self.btn_browse_source = QPushButton("Обзор...")
+        self.txt_source_path.setPlaceholderText("Точечный (без файла)")
+        self.btn_browse_source = QPushButton("…")
+        self.btn_browse_source.setFixedWidth(28)
+        self.btn_browse_source.setToolTip("Выбрать файл 3D-распределения источника...")
+        self.btn_browse_source.setStyleSheet(
+            "QPushButton { background-color: #2c2c34; border: 1px solid #444450; color: #e4e4e7; padding: 2px 4px; }"
+            "QPushButton:hover { background-color: #3a3a46; border-color: #5c5c6c; color: #ffffff; }"
+        )
         self.btn_browse_source.clicked.connect(self._on_browse_source_file)
         src_path_layout = QHBoxLayout()
-        src_path_layout.addWidget(self.txt_source_path)
-        src_path_layout.addWidget(self.btn_browse_source)
-        form_layout.addRow("Файл распределения:", src_path_layout)
+        src_path_layout.setContentsMargins(0, 0, 0, 0)
+        src_path_layout.setSpacing(4)
+        src_path_layout.addWidget(self.txt_source_path, 1)
+        src_path_layout.addWidget(self.btn_browse_source, 0)
+        form_layout.addRow("Файл данных:", src_path_layout)
 
         self.lbl_source_shape = QLabel("Точечный источник")
-        form_layout.addRow("Сетка источника:", self.lbl_source_shape)
+        form_layout.addRow("Сетка:", self.lbl_source_shape)
+        root_layout.addLayout(form_layout)
 
     def can_handle(self, view_model: Any) -> bool:
         """Проверяет, является ли модель представления источником SourceViewModel."""

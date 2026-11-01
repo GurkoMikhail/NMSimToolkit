@@ -33,10 +33,10 @@ class GantryInspectorSection(BaseInspectorSection):
         self.spin_gantry_angle.valueChanged.connect(self._on_gantry_angle_changed)
         self.spin_gantry_angle.bindingChanged.connect(self._on_gantry_binding_changed)
 
-        self.chk_wireframe_visible = QCheckBox("Отображать направляющие (Wireframe)")
+        self.chk_wireframe_visible = QCheckBox("Показать каркас (Wireframe)")
         self.chk_wireframe_visible.toggled.connect(self._on_gantry_wireframe_toggled)
 
-        form_layout.addRow("Угол поворота ротора θ:", self.spin_gantry_angle)
+        form_layout.addRow("Угол ротора θ:", self.spin_gantry_angle)
         form_layout.addRow(self.chk_wireframe_visible)
 
     def can_handle(self, view_model: Any) -> bool:
