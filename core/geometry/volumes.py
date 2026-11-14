@@ -38,7 +38,7 @@ class Volume(CompositeNode):
     ) -> None:
         super().__init__(name=name, tags=tags)
         self.geometry = geometry
-        self.material = material
+        self._material = material
         self.name = f'{self.__class__.__name__}{next(self._counter)}' if name is None else name
 
     def __init_subclass__(cls) -> None:
@@ -48,14 +48,23 @@ class Volume(CompositeNode):
         return f'{self.name}'
 
     @property
+    def material(self) -> Material:
+        """Материал объема."""
+        return self._material
+
+    @material.setter
+    def material(self, value: Material) -> None:
+        self._material = value
+
+    @property
+    def ambient_material(self) -> Optional[Material]:
+        """Фоновый материал объема для наследования дочерними узлами (None для гетерогенных объемов)."""
+        return self._material
+
+    @property
     def material_cfunc(self) -> Optional[Callable[[Float, Float, Float], Index]]:
         """Указатель CFUNCTYPE на @cfunc для параметрических объемов Вудкока (None для стандартных объемов)."""
         return None
-
-    @property
-    def majorant_material(self) -> Material:
-        """Возвращает мажорантный материал объема (по умолчанию self.material)."""
-        return self.material
 
     @property
     def material_list(self) -> List[Material]:

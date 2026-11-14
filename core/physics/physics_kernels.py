@@ -4,6 +4,7 @@
 """
 
 import math
+from typing import Any
 
 from numba import njit
 import numpy as np
@@ -11,6 +12,7 @@ from numpy.typing import NDArray
 
 from core.materials.material_bank import MaterialBank
 from core.other.typing_definitions import Float, Index
+from core.physics.physics_buffer import WoodcockMajorantBank
 
 
 @njit(cache=True)
@@ -69,23 +71,23 @@ def _compute_log_energy_and_bin(
 
 
 @njit(cache=True, inline='always')
-def _locate_row_with_linear(
+def _locate_row_in_tables(
     energy: Float,
     log_e: Float,
     log_bin: Index,
-    material_id: Index,
-    material_bank: MaterialBank,
+    entry_id: Index,
+    pointers: NDArray[Any],
+    grid: NDArray[Float],
+    log_grid: NDArray[Float],
+    bin_starts: NDArray[Index],
 ) -> tuple[Index, Float, Float, Float]:
     """
-    Внутреннее ядро поиска нижней строки интервала row0, логарифмической доли log_fraction,
-    линейной доли lin_fraction и нижней границы интервала energy_low за одно обращение к physics_energy_grid.
+    Универсальное ядро поиска нижней строки интервала row0, логарифмической доли log_fraction,
+    линейной доли lin_fraction и нижней границы интервала energy_low для произвольного банка таблиц.
+    Расположение цикла while на верхнем уровне CFG и безусловное чтение массивов до ветвлений
+    позволяют проходу RefCountPrunePass в Numba полностью удалить внутренние NRT_incref/NRT_decref.
     """
-    mat_pointers = material_bank.mat_pointers
-    grid = material_bank.physics_energy_grid
-    log_grid = material_bank.physics_log_energy_grid
-    bin_starts = material_bank.lookup_bin_start
-
-    pointer = mat_pointers[material_id]
+    pointer = pointers[entry_id]
     start_idx = Index(pointer['start_idx'])
     length = Index(pointer['length'])
     lookup_offset = Index(pointer['lookup_offset'])
@@ -130,6 +132,30 @@ def _locate_row_with_linear(
 
 
 @njit(cache=True, inline='always')
+def _locate_row_with_linear(
+    energy: Float,
+    log_e: Float,
+    log_bin: Index,
+    material_id: Index,
+    material_bank: MaterialBank,
+) -> tuple[Index, Float, Float, Float]:
+    """
+    Внутреннее ядро поиска нижней строки интервала row0, логарифмической доли log_fraction,
+    линейной доли lin_fraction и нижней границы интервала energy_low для MaterialBank.
+    """
+    return _locate_row_in_tables(
+        energy,
+        log_e,
+        log_bin,
+        material_id,
+        material_bank.mat_pointers,
+        material_bank.physics_energy_grid,
+        material_bank.physics_log_energy_grid,
+        material_bank.lookup_bin_start,
+    )
+
+
+@njit(cache=True, inline='always')
 def _locate_row(
     energy: Float,
     log_e: Float,
@@ -166,6 +192,68 @@ def _locate_energy_interval(
         energy, log_e, log_bin, material_id, material_bank
     )
     return row0, log_fraction
+
+
+@njit(cache=True, inline='always')
+def _interpolate_positive_step(
+    val_low: Float,
+    val_high: Float,
+    log_val_low: Float,
+    log_val_high: Float,
+    log_fraction: Float,
+    lin_fraction: Float,
+    energy_low: Float,
+) -> Float:
+    """Интерполирует значение таблицы на интервале (val_low, val_high): log-log при положительных узлах, иначе линейно."""
+    if val_low > 0.0 and val_high > 0.0 and energy_low > 0.0:
+        return Float(math.exp(log_val_low + log_fraction * (log_val_high - log_val_low)))
+    return Float(val_low + lin_fraction * (val_high - val_low))
+
+
+@njit(cache=True, inline='always')
+def _get_woodcock_majorant_lac(
+    energy: Float,
+    log_e: Float,
+    log_bin: Index,
+    vol_idx: Index,
+    woodcock_bank: WoodcockMajorantBank,
+) -> Float:
+    """
+    Вычисляет точный мажорантный линейный коэффициент ослабления (LAC) для объема Вудкока
+    на объединенной энергетической сетке его набора материалов с сохранением скачков.
+    """
+    set_map = woodcock_bank.volume_set_map
+    if vol_idx < 0 or vol_idx >= set_map.shape[0]:
+        return Float(0.0)
+    set_id = Index(set_map[vol_idx])
+    if set_id < 0 or woodcock_bank.energy_grid.shape[0] == 0:
+        return Float(0.0)
+
+    lacs = woodcock_bank.majorant_lac
+    log_lacs = woodcock_bank.log_majorant_lac
+    row0, log_fraction, lin_fraction, energy_low = _locate_row_in_tables(
+        energy,
+        log_e,
+        log_bin,
+        set_id,
+        woodcock_bank.set_pointers,
+        woodcock_bank.energy_grid,
+        woodcock_bank.log_energy_grid,
+        woodcock_bank.lookup_bin_start,
+    )
+    row1 = Index(row0 + Index(lin_fraction > 0.0))
+    val_low = lacs[row0]
+    val_high = lacs[row1]
+    log_low = log_lacs[row0]
+    log_high = log_lacs[row1]
+    res = val_low
+    if lin_fraction < 0.0:
+        res = Float(0.0)
+    elif lin_fraction > 0.0:
+        res = _interpolate_positive_step(
+            val_low, val_high, log_low, log_high, log_fraction, lin_fraction, energy_low
+        )
+    return Float(res)
 
 
 @njit(cache=True, inline='always')
@@ -223,22 +311,17 @@ def _get_macroscopic_cross_sections(
         res1 = Float(0.0)
         res2 = Float(0.0)
     elif lin_fraction > 0.0:
-        if val0_low > 0.0 and val0_high > 0.0 and energy_low > 0.0:
-            res0 = Float(math.exp(log_val0_low + log_fraction * (log_val0_high - log_val0_low)))
-        else:
-            res0 = Float(val0_low + lin_fraction * (val0_high - val0_low))
-
+        res0 = _interpolate_positive_step(
+            val0_low, val0_high, log_val0_low, log_val0_high, log_fraction, lin_fraction, energy_low
+        )
         if num_cols > 1:
-            if val1_low > 0.0 and val1_high > 0.0 and energy_low > 0.0:
-                res1 = Float(math.exp(log_val1_low + log_fraction * (log_val1_high - log_val1_low)))
-            else:
-                res1 = Float(val1_low + lin_fraction * (val1_high - val1_low))
-
+            res1 = _interpolate_positive_step(
+                val1_low, val1_high, log_val1_low, log_val1_high, log_fraction, lin_fraction, energy_low
+            )
         if num_cols > 2:
-            if val2_low > 0.0 and val2_high > 0.0 and energy_low > 0.0:
-                res2 = Float(math.exp(log_val2_low + log_fraction * (log_val2_high - log_val2_low)))
-            else:
-                res2 = Float(val2_low + lin_fraction * (val2_high - val2_low))
+            res2 = _interpolate_positive_step(
+                val2_low, val2_high, log_val2_low, log_val2_high, log_fraction, lin_fraction, energy_low
+            )
 
     has_proc0 = Float((num_cols > 0) & (out_len > 0))
     has_proc1 = Float((num_cols > 1) & (out_len > 1))
@@ -255,6 +338,7 @@ __all__ = [
     "_compute_log_energy_and_bin",
     "_locate_row",
     "_locate_energy_interval",
+    "_get_woodcock_majorant_lac",
     "_get_macroscopic_cross_sections",
 ]
 

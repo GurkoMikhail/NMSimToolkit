@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Dict, List, Tuple
 import numpy as np
 from numpy.typing import NDArray
 
+import core.geometry.flattened_scene as flattened_scene_mod
 from core.geometry.geometries import ShapeDataDType
 from core.other.transform import TransformDType
 from core.other.typing_definitions import Float, Index
@@ -20,8 +21,6 @@ GeometryBufferDType = np.dtype([
     ('parent_index', Index),
     ('volume_index', Index),
 ])
-
-import core.geometry.flattened_scene as flattened_scene_mod
 
 if TYPE_CHECKING:
     from core.geometry.volumes import Volume

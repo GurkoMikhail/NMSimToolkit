@@ -27,7 +27,7 @@ from core.geometry.volumes import Volume
 from core.materials.materials import Material
 from core.other.typing_definitions import Float
 from core.scene.nodes import CompositeNode
-from core.source.sources import PointDistribution, Source
+from core.source.sources import DiscreteSpectrum, PointDistribution, Source
 from gui.viewmodels.data_handler_viewmodel import SensitiveVolumeHandlerViewModel
 from gui.viewmodels.nodes.source_vm import SourceViewModel
 from gui.viewmodels.nodes.volume_vm import VolumeViewModel
@@ -521,11 +521,10 @@ class TestStage4Views(unittest.TestCase):
         # compute_auto_max_energy учитывает максимум по всем источникам сцены без отсечки слабых линий -> 675.0 кэВ
         tb_src = Source.from_point(
             activity=Float(20.0 * units.MBq),
-            energy=[
-                [25.65 * units.keV, 23.154],
-                [74.57 * units.keV, 10.28],
-                [550.25 * units.keV, 0.04258],
-            ],
+            energy=DiscreteSpectrum.from_energies(
+                [25.65 * units.keV, 74.57 * units.keV, 550.25 * units.keV],
+                [23.154, 10.28, 0.04258],
+            ),
             name="Tb161_Source",
         )
         tb_vm = SourceViewModel(tb_src)

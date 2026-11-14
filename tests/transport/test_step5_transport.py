@@ -12,12 +12,12 @@ import numpy as np
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
-from core.materials.material_bank import MaterialBank, MaterialInfoDType, MaterialPointerDType
+from core.materials.material_bank import MaterialBank, MaterialPointerDType
 from core.materials.materials import Material
 from core.other.typing_definitions import CFuncAddress, Charge, Energy, Float, ID, Index, ProcessID, Species
 from core.particles.particles import ParticleBank
-from core.physics.interaction_buffers import ChunkType, InteractionBuffer, RNGContext
-from core.physics.physics_buffer import ElementCSR, PhysicsBuffer
+from core.physics.interaction_buffers import ChunkType, InteractionBuffer, RNGContext, SecondaryActivationBuffer
+from core.physics.physics_buffer import ElementCSR, PhysicsBuffer, WoodcockMajorantBank
 from core.physics.physics_compiler import PhysicsCompiler
 from core.physics.processes import CoherentScattering, ComptonScattering, PhotoelectricEffect
 from core.physics.processes_kernels import _push_to_interaction_buffer
@@ -26,7 +26,7 @@ from core.source.sources import Source
 from core.transport.propagator import ParticlePropagator
 from core.transport.simulation_managers import SimulationManager
 from core.transport.transport_buffer import TransportBuffer
-from core.transport.transport_kernels import make_transport_kernel
+from core.transport.transport_kernels import finalize_step_kernel, make_transport_kernel
 import hepunits as units
 from settings.database_setting import material_database
 
@@ -46,7 +46,6 @@ class TestStep5TransportLogic(unittest.TestCase):
         bank.navigation_state.current_volume[:] = 0
         bank.navigation_state.boundary_distance[:] = 1.0
 
-        mat_info = np.zeros(2, dtype=MaterialInfoDType)
         mat_pointers = np.zeros(2, dtype=MaterialPointerDType)
         mat_pointers[0]['length'] = 2
         mat_pointers[0]['lookup_offset'] = 0
@@ -64,7 +63,6 @@ class TestStep5TransportLogic(unittest.TestCase):
         log_e_max = Float(np.log(10.0))
         lookup_num_bins = 4
         material_bank = MaterialBank(
-            mat_info_buffer=mat_info,
             mat_pointers=mat_pointers,
             physics_energy_grid=physics_energy_grid,
             physics_lac_table=physics_lac_table,
@@ -94,6 +92,7 @@ class TestStep5TransportLogic(unittest.TestCase):
         physics_buffer = PhysicsBuffer(
             material_bank=material_bank,
             majorant_material_map=majorant_material_map,
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(2),
             woodcock_function_pointers=woodcock_function_pointers,
             element_csr=element_csr,
             relaxation_bank=PhysicsCompiler()._build_atomic_relaxation_bank(
@@ -284,13 +283,20 @@ class TestStep5TransportLogic(unittest.TestCase):
         mgr.bank.state.direction.x[:3] = np.array([0.0, 0.0, 1.0], dtype=Float)
         mgr.bank.state.direction.y[:3] = 0.0
         mgr.bank.state.direction.z[:3] = np.array([1.0, 1.0, 0.0], dtype=Float)
+        mgr.bank.state.is_uncollided[:3] = np.array([True, True, False], dtype=np.bool_)
         mgr.bank.navigation_state.current_volume[:3] = np.array([-1, 0, 0], dtype=Index)
         mgr.bank.navigation_state.boundary_distance[:3] = 1.0
 
-        dead_indices = mgr._apply_invalidators(np.array([0, 1, 2], dtype=Index))
-        np.testing.assert_array_equal(dead_indices, np.array([0, 1, 2], dtype=Index))
-
-        mgr._record_finished_histories(dead_indices)
+        dead_count = finalize_step_kernel(
+            mgr.bank,
+            np.array([0, 1, 2], dtype=Index),
+            mgr.min_energy,
+            mgr.data_buffer.initial_states,
+            mgr.data_buffer.escaped_particles,
+            mgr.data_buffer.dead_particles,
+        )
+        self.assertEqual(int(dead_count), 3)
+        self.assertFalse(np.any(mgr.bank.state.is_active[:3]))
         mgr.flush_all()
 
         chunks = []
@@ -567,18 +573,14 @@ class TestStep5TransportLogic(unittest.TestCase):
                 "dead_particles": dead_merged,
             }
 
-        # Часть 1: Сохранение чекпоинта прямо в середине расчёта при непустом SecondaryActivationBuffer
-        # Используем PhotoelectricEffect в свинце: на первом шаге первичные фотоны поглощаются (банк пустеет),
-        # а в SecondaryActivationBuffer накапливаются живые точки активации K/L-флуоресценции!
-        target_primaries = 60
-        batch_cap = 15
-        mgr_interrupted = SimulationManager(
+        # Часть 1: Проверка Fail-Fast переполнения SecondaryActivationBuffer и полного LIFO-каскада
+        mgr_overflow = SimulationManager(
             scene=world,
             propagator=ParticlePropagator(processes_list=[PhotoelectricEffect]),
             start_time=Float(0.0),
             stop_time=None,
-            particles_number=target_primaries,
-            batch_capacity=batch_cap,
+            particles_number=15,
+            batch_capacity=15,
             buffer_capacity=2000,
             min_energy=Float(1.0 * units.keV),
             seed=2026430,
@@ -586,83 +588,33 @@ class TestStep5TransportLogic(unittest.TestCase):
             photon_production_cut=Float(1.0 * units.keV),
             electron_production_cut=Float(np.inf),
         )
+        mgr_overflow.secondary_source.activation_buffer = SecondaryActivationBuffer.allocate(capacity=1)
+        with self.assertRaises(RuntimeError):
+            mgr_overflow.step_once()
 
-        # Выполняем 1 шаг: первичные частицы первого батча поглотились и создали вторичные активации
-        mgr_interrupted.step_once()
-        self.assertFalse(mgr_interrupted.has_active_particles)
-        self.assertTrue(mgr_interrupted.secondary_source.has_pending)
-        self.assertGreater(mgr_interrupted.secondary_source.activation_buffer.cursor_value, 8)
-        self.assertEqual(mgr_interrupted.emitted_primaries, batch_cap)
-
-        # Снимаем полный чекпоинт состояния в середине расчёта (с активным SecondarySource!)
-        mid_checkpoint: dict[str, Any] = {
-            "next_particle_id": int(mgr_interrupted.bank.count_array[0]),
-            "rng_state": mgr_interrupted.rng.bit_generator.state,
-            "secondary_activations": mgr_interrupted.secondary_source.export_state(),
-        }
-        prim_exported = mgr_interrupted.primary_source.export_state()
-        if prim_exported is not None:
-            mid_checkpoint.update(prim_exported)
-
-        telemetry_before = _drain_all_telemetry(mgr_interrupted)
-
-        # Восстанавливаем чекпоинт в совершенно новый экземпляр SimulationManager через restore_checkpoint
-        mgr_resumed = SimulationManager(
+        # Проверяем полный прогон каскада в SimulationManager (все вторичные фотоны выгружены, parent_ID валиден)
+        target_primaries = 60
+        mgr_cascade = SimulationManager(
             scene=world,
             propagator=ParticlePropagator(processes_list=[PhotoelectricEffect]),
             start_time=Float(0.0),
             stop_time=None,
             particles_number=target_primaries,
-            batch_capacity=batch_cap,
+            batch_capacity=15,
             buffer_capacity=2000,
             min_energy=Float(1.0 * units.keV),
-            seed=1,  # Намеренно другой начальный сид, который обязан перезаписаться через restore_checkpoint
+            seed=2026430,
             enable_atomic_relaxation=True,
             photon_production_cut=Float(1.0 * units.keV),
             electron_production_cut=Float(np.inf),
         )
-        mgr_resumed.restore_checkpoint(mid_checkpoint)
-        self.assertTrue(mgr_resumed.secondary_source.has_pending)
-        self.assertEqual(
-            mgr_resumed.secondary_source.activation_buffer.cursor_value,
-            mgr_interrupted.secondary_source.activation_buffer.cursor_value,
-        )
-
-        # Доводим оба менеджера (прерванный и восстановленный) до завершения
-        mgr_interrupted.start()
-        mgr_interrupted.join()
-        mgr_resumed.start()
-        mgr_resumed.join()
-
-        telemetry_cont_tail = _drain_all_telemetry(mgr_interrupted)
-        telemetry_resumed_tail = _drain_all_telemetry(mgr_resumed)
-
-        # Продолжение расчёта из чекпоинта обязано быть на 100% побитово идентичным!
-        for key in telemetry_cont_tail["initial_states"]:
-            np.testing.assert_array_equal(
-                telemetry_resumed_tail["initial_states"][key],
-                telemetry_cont_tail["initial_states"][key],
-            )
-        for key in telemetry_cont_tail["interactions"]:
-            np.testing.assert_array_equal(
-                telemetry_resumed_tail["interactions"][key],
-                telemetry_cont_tail["interactions"][key],
-            )
-        np.testing.assert_array_equal(
-            telemetry_resumed_tail["dead_particles"],
-            telemetry_cont_tail["dead_particles"],
-        )
-
-        # Проверяем отсутствие коллизий particle_ID и корректность дерева parent_ID во всём объединённом расчёте
-        all_pids = np.concatenate([
-            telemetry_before["initial_states"]["particle_ID"],
-            telemetry_resumed_tail["initial_states"]["particle_ID"],
-        ])
-        all_parents = np.concatenate([
-            telemetry_before["initial_states"]["parent_ID"],
-            telemetry_resumed_tail["initial_states"]["parent_ID"],
-        ])
-        total_histories = int(mgr_resumed.bank.count_array[0])
+        mgr_cascade.start()
+        mgr_cascade.join()
+        cascade_telemetry = _drain_all_telemetry(mgr_cascade)
+        self.assertFalse(mgr_cascade.secondary_source.has_pending)
+        all_pids = cascade_telemetry["initial_states"]["particle_ID"]
+        all_parents = cascade_telemetry["initial_states"]["parent_ID"]
+        total_histories = int(mgr_cascade.bank.count_array[0])
         self.assertEqual(len(all_pids), total_histories)
         self.assertEqual(len(np.unique(all_pids)), total_histories)
         self.assertEqual(int(np.sum(all_parents == -1)), target_primaries)
@@ -697,7 +649,6 @@ class TestStep5TransportLogic(unittest.TestCase):
         stage1_checkpoint: dict[str, Any] = {
             "next_particle_id": int(mgr_stage1.bank.count_array[0]),
             "rng_state": mgr_stage1.rng.bit_generator.state,
-            "secondary_activations": mgr_stage1.secondary_source.export_state(),
         }
         s1_prim_state = mgr_stage1.primary_source.export_state()
         if s1_prim_state is not None:
@@ -755,6 +706,86 @@ class TestStep5TransportLogic(unittest.TestCase):
             np.concatenate([tel_s1["dead_particles"], tel_s2["dead_particles"]]),
             tel_full["dead_particles"],
         )
+
+    def test_coherent_zero_angle_resets_is_uncollided(self):
+        """Проверяет явный сброс флага is_uncollided даже при вырожденном когерентном рассеянии theta == 0."""
+        test_queue = queue.Queue()
+        world = Volume(
+            geometry=Box(Float(200.0 * units.mm), Float(200.0 * units.mm), Float(200.0 * units.mm)),
+            material=material_database["Water, Liquid"],
+            name="World",
+        )
+        src = Source.from_point(
+            activity=Float(1000.0 * units.Bq),
+            energy=Float(0.14 * units.MeV),
+            half_life=Float(np.inf),
+        )
+        world.add_child(src)
+
+        mgr = SimulationManager(
+            scene=world,
+            propagator=ParticlePropagator(),
+            start_time=Float(0.0),
+            stop_time=Float(1.0),
+            particles_number=1,
+            batch_capacity=4,
+            buffer_capacity=100,
+            min_energy=Float(0.01),
+            queue=test_queue,
+            consumed_chunk_types=frozenset({ChunkType.INITIAL_STATES}),
+        )
+
+        # Вызываем ядро когерентного рассеяния на высокой энергии (угловой конус стремится к 0)
+        bank = mgr.bank
+        bank.state.is_active[:2] = True
+        bank.state.is_uncollided[:2] = True
+        bank.state.energy[:2] = Float(10.0 * units.MeV)
+        bank.state.direction.x[:2] = 0.0
+        bank.state.direction.y[:2] = 0.0
+        bank.state.direction.z[:2] = 1.0
+        bank.initial_state.ID[:2] = np.array([101, 102], dtype=ID)
+        bank.initial_state.emission_energy[:2] = Float(10.0 * units.MeV)
+        bank.initial_state.emission_direction.x[:2] = 0.0
+        bank.initial_state.emission_direction.y[:2] = 0.0
+        bank.initial_state.emission_direction.z[:2] = 1.0
+
+        inter_buf = InteractionBuffer.allocate(4)
+        coh_proc = mgr.propagator.processes[2]
+        coh_proc.apply(
+            bank,
+            np.array([0, 1], dtype=Index),
+            inter_buf,
+            mgr.physics_buffer,
+            np.array([world.material.ID, world.material.ID], dtype=Index),
+            mgr.rng_ctx,
+        )
+        self.assertFalse(bool(bank.state.is_uncollided[0]))
+        self.assertFalse(bool(bank.state.is_uncollided[1]))
+
+        # Симулируем уход частицы 0 за пределы мира без изменения энергии и с направлением == emission_direction
+        bank.state.direction.x[0] = 0.0
+        bank.state.direction.y[0] = 0.0
+        bank.state.direction.z[0] = 1.0
+        bank.navigation_state.current_volume[0] = -1
+        bank.navigation_state.boundary_distance[0] = 1.0
+        dead_count = finalize_step_kernel(
+            mgr.bank,
+            np.array([0], dtype=Index),
+            mgr.min_energy,
+            mgr.data_buffer.initial_states,
+            mgr.data_buffer.escaped_particles,
+            mgr.data_buffer.dead_particles,
+        )
+        self.assertEqual(int(dead_count), 1)
+        self.assertFalse(bool(bank.state.is_active[0]))
+        mgr.flush_all()
+
+        initial_chunks = []
+        while not test_queue.empty():
+            chunk = test_queue.get_nowait()
+            if chunk is not None and chunk != "stop" and chunk["type"] == ChunkType.INITIAL_STATES:
+                initial_chunks.append(chunk["data"])
+        self.assertEqual(len(initial_chunks), 0)
 
 
 if __name__ == '__main__':

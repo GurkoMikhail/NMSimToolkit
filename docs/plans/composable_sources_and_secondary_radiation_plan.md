@@ -1,7 +1,7 @@
 # Композиционная архитектура источников частиц, распределение переданной энергии и модель вторичного излучения (`SecondarySource`)
 
-> **Статус:** Реализовано (Фазы 1–4 выполнены и верифицированы).
-> **Связанные документы:** [`docs/architecture_backlog.md`](../architecture_backlog.md) (Раздел 31), [`docs/core_architecture.md`](../core_architecture.md), [`docs/plans/cross_sections_and_source_sampling_plan.md`](cross_sections_and_source_sampling_plan.md).
+> **Статус:** Реализовано (Фазы 1–4 выполнены и верифицированы; модель атомной релаксации и буфера `SecondaryActivationBuffer` / `SecondarySource` впоследствии модернизирована в [`docs/plans/physics_core_refinement_plan.md`](physics_core_refinement_plan.md): переход на табличные подоболочки `EPDL2017`, полный DFS-каскад $K \to L \to M \to N$, LIFO-выгрузку за $\mathcal{O}(1)$ с готовым `emission_time` и полную отвязку `SecondarySource` от `AtomicRelaxationBank`).
+> **Связанные документы:** [`docs/architecture_backlog.md`](../architecture_backlog.md) (Раздел 31), [`docs/core_architecture.md`](../core_architecture.md), [`docs/plans/cross_sections_and_source_sampling_plan.md`](cross_sections_and_source_sampling_plan.md), [`docs/plans/physics_core_refinement_plan.md`](physics_core_refinement_plan.md).
 
 ---
 

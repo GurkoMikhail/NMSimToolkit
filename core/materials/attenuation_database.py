@@ -3,7 +3,6 @@
 """
 
 from pathlib import Path
-import math
 from typing import Any, Dict, Iterable, NamedTuple, Tuple
 
 import h5py
@@ -14,6 +13,8 @@ from numpy.typing import NDArray
 from core.materials.atomic_properties import element_symbol
 from core.materials.materials import Material
 from core.other.typing_definitions import Float, Index
+
+_TABLES_DIR = Path(__file__).resolve().parents[2] / "tables"
 
 EADL_DESIGNATOR_TO_LABEL: Dict[int, str] = {
     1: "K",
@@ -50,12 +51,13 @@ EADL_LABEL_TO_DESIGNATOR: Dict[str, int] = {
     label: designator for designator, label in EADL_DESIGNATOR_TO_LABEL.items()
 }
 
+SCHEMA_VERSION: str = "2.2"
+
 RELAXATION_DATASET_NAMES: Tuple[str, ...] = (
     "subshell_label",
     "subshell_designator",
     "binding_energy",
-    "jump_ratio",
-    "jump_cumulative_weight",
+    "subshell_fraction",
     "fluorescence_yield",
     "decay_constant",
     "rad_offsets",
@@ -72,16 +74,15 @@ RELAXATION_DATASET_NAMES: Tuple[str, ...] = (
 
 class ElementRelaxationData(NamedTuple):
     """
-    Табличные параметры атомной релаксации и скачков фотопоглощения химического элемента
-    (гибридная схема NIST XCOM Edges + ENDF/B-VIII.0 EADL).
+    Табличные параметры атомной релаксации и парциальных фотоионизационных весов химического элемента
+    (гибридная схема NIST XCOM Edges + ENDF/B-VIII.0 EADL + EPDL).
     Подоболочки упорядочены по строгому возрастанию энергии связи binding_energy (в МэВ).
     """
 
     subshell_label: NDArray[np.str_]
     subshell_designator: NDArray[np.int32]
     binding_energy: NDArray[Float]
-    jump_ratio: NDArray[Float]
-    jump_cumulative_weight: NDArray[Float]
+    subshell_fraction: NDArray[Float]
     fluorescence_yield: NDArray[Float]
     decay_constant: NDArray[Float]
     rad_offsets: NDArray[Index]
@@ -110,49 +111,74 @@ def _interpolate_element_on_material_grid(
 ) -> NDArray[Float]:
     """
     Вычисляет массовый коэффициент ослабления отдельного элемента на объединенной сетке материала
-    методом кусочной log-log интерполяции между краями поглощения с учетом односторонних пределов
-    на парах узлов краев.
+    методом векторизованной кусочной log-log интерполяции между краями поглощения с учетом
+    односторонних пределов на парах узлов краев.
     """
     mat_size = material_energy.size
     el_size = element_energy.size
+    if mat_size == 0:
+        return np.empty(0, dtype=Float)
+    if el_size == 0:
+        raise ValueError("Таблица элемента для интерполяции пуста.")
+
+    node_indices = np.arange(mat_size, dtype=Index)
+    mat_left_pos = np.searchsorted(material_energy, material_energy, side='left')
+    offset = node_indices - mat_left_pos
+
+    left_pos = np.searchsorted(element_energy, material_energy, side='left')
+    right_pos = np.searchsorted(element_energy, material_energy, side='right')
+    multiplicity = right_pos - left_pos
+
     result = np.zeros(mat_size, dtype=Float)
 
-    for node_idx in range(mat_size):
-        query_e = float(material_energy[node_idx])
-        mat_left_pos = int(np.searchsorted(material_energy, query_e, side='left'))
-        offset = node_idx - mat_left_pos
+    mult_edge = multiplicity >= 2
+    if np.any(mult_edge):
+        edge_idx = np.where(offset == 0, left_pos, right_pos - 1)
+        result[mult_edge] = element_coeff[edge_idx[mult_edge]]
 
-        left_pos = int(np.searchsorted(element_energy, query_e, side='left'))
-        right_pos = int(np.searchsorted(element_energy, query_e, side='right'))
-        multiplicity = right_pos - left_pos
+    mult_single = multiplicity == 1
+    if np.any(mult_single):
+        result[mult_single] = element_coeff[left_pos[mult_single]]
 
-        if multiplicity >= 2:
-            if offset == 0:
-                result[node_idx] = element_coeff[left_pos]
-            else:
-                result[node_idx] = element_coeff[right_pos - 1]
-        elif multiplicity == 1:
-            result[node_idx] = element_coeff[left_pos]
-        else:
-            if right_pos <= 0:
-                result[node_idx] = element_coeff[0]
-            elif right_pos >= el_size:
-                result[node_idx] = element_coeff[el_size - 1]
-            else:
-                e0 = float(element_energy[right_pos - 1])
-                e1 = float(element_energy[right_pos])
-                v0 = float(element_coeff[right_pos - 1])
-                v1 = float(element_coeff[right_pos])
-                if v0 > 0.0 and v1 > 0.0 and e0 > 0.0 and e1 > e0:
-                    log_fraction = (math.log(query_e) - math.log(e0)) / (math.log(e1) - math.log(e0))
-                    result[node_idx] = Float(
-                        math.exp(math.log(v0) + log_fraction * (math.log(v1) - math.log(v0)))
-                    )
-                elif e1 > e0:
-                    lin_fraction = (query_e - e0) / (e1 - e0)
-                    result[node_idx] = Float(v0 + lin_fraction * (v1 - v0))
-                else:
-                    result[node_idx] = Float(v0)
+    interp_mask = multiplicity == 0
+    if np.any(interp_mask):
+        below_mask = interp_mask & (right_pos <= 0)
+        if np.any(below_mask):
+            result[below_mask] = element_coeff[0]
+
+        above_mask = interp_mask & (right_pos >= el_size)
+        if np.any(above_mask):
+            result[above_mask] = element_coeff[el_size - 1]
+
+        mid_mask = interp_mask & (right_pos > 0) & (right_pos < el_size)
+        if np.any(mid_mask):
+            r_mid = right_pos[mid_mask]
+            qe = material_energy[mid_mask]
+            e0 = element_energy[r_mid - 1]
+            e1 = element_energy[r_mid]
+            v0 = element_coeff[r_mid - 1]
+            v1 = element_coeff[r_mid]
+
+            mid_res = np.empty(qe.size, dtype=Float)
+            log_mask = (v0 > 0.0) & (v1 > 0.0) & (e0 > 0.0) & (e1 > e0)
+            if np.any(log_mask):
+                log_e0 = np.log(e0[log_mask])
+                log_e1 = np.log(e1[log_mask])
+                log_v0 = np.log(v0[log_mask])
+                log_v1 = np.log(v1[log_mask])
+                log_frac = (np.log(qe[log_mask]) - log_e0) / (log_e1 - log_e0)
+                mid_res[log_mask] = np.exp(log_v0 + log_frac * (log_v1 - log_v0))
+
+            lin_mask = (~log_mask) & (e1 > e0)
+            if np.any(lin_mask):
+                lin_frac = (qe[lin_mask] - e0[lin_mask]) / (e1[lin_mask] - e0[lin_mask])
+                mid_res[lin_mask] = v0[lin_mask] + lin_frac * (v1[lin_mask] - v0[lin_mask])
+
+            const_mask = (~log_mask) & (~lin_mask)
+            if np.any(const_mask):
+                mid_res[const_mask] = v0[const_mask]
+
+            result[mid_mask] = mid_res
 
     return result
 
@@ -164,6 +190,7 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
     _elements_MAC: Dict[str, NDArray[Any]]
     _elements_edges: Dict[str, Tuple[NDArray[Float], NDArray[np.str_]]]
     _elements_relaxation: Dict[str, ElementRelaxationData]
+    _material_element_macs: Dict[Material, Tuple[NDArray[Float], Dict[str, NDArray[Float]]]]
     _energy_range: NDArray[Float]
 
     def __init__(self, base_name: str = 'NIST XCOM Elements MAC') -> None:
@@ -172,6 +199,7 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
         self._elements_MAC = {}
         self._elements_edges = {}
         self._elements_relaxation = {}
+        self._material_element_macs = {}
         self._energy_range = np.array([1.0 * units.keV, 20.0 * units.MeV], dtype=Float)
         self._load_elements_MAC()
 
@@ -231,8 +259,8 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
 
     def get_element_relaxation(self, element: int | str) -> ElementRelaxationData:
         """
-        Возвращает структуру ElementRelaxationData с параметрами атомной релаксации и скачков
-        фотопоглощения для элемента по атомному номеру Z или химическому символу.
+        Возвращает структуру ElementRelaxationData с параметрами атомной релаксации и парциальных долей
+        подоболочек для элемента по атомному номеру Z или химическому символу.
         """
         symbol = self._resolve_element_symbol(element)
         if symbol not in self._elements_relaxation:
@@ -243,6 +271,7 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
     def _validate_and_extract_relaxation(
         element: str,
         element_group: Any,
+        num_energies: int,
     ) -> ElementRelaxationData:
         """
         Проверяет наличие подгруппы 'Relaxation' и обязательных датасетов элемента в HDF5
@@ -266,12 +295,29 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
             ],
             dtype=np.str_,
         )
+        binding_energy = np.asarray(rel_group['binding_energy'][:], dtype=Float)
+        num_shells = int(binding_energy.size)
+        subshell_fraction = np.asarray(rel_group['subshell_fraction'][:], dtype=Float)
+        expected_shape = (num_energies, num_shells)
+        if subshell_fraction.shape != expected_shape:
+            raise ValueError(
+                f"Неверная форма 'subshell_fraction' для элемента '{element}': "
+                f"ожидалась {expected_shape}, получена {subshell_fraction.shape}."
+            )
+        if not np.all(np.isfinite(subshell_fraction)) or np.any(subshell_fraction < 0.0):
+            raise ValueError(
+                f"Массив 'subshell_fraction' элемента '{element}' содержит отрицательные или нечисловые значения."
+            )
+        if num_shells > 0 and np.any(np.sum(subshell_fraction, axis=1) > 1.0 + 1e-12):
+            raise ValueError(
+                f"Сумма долей подоболочек 'subshell_fraction' элемента '{element}' превышает 1.0."
+            )
+
         return ElementRelaxationData(
             subshell_label=subshell_label,
             subshell_designator=np.asarray(rel_group['subshell_designator'][:], dtype=np.int32),
-            binding_energy=np.asarray(rel_group['binding_energy'][:], dtype=Float),
-            jump_ratio=np.asarray(rel_group['jump_ratio'][:], dtype=Float),
-            jump_cumulative_weight=np.asarray(rel_group['jump_cumulative_weight'][:], dtype=Float),
+            binding_energy=binding_energy,
+            subshell_fraction=subshell_fraction,
             fluorescence_yield=np.asarray(rel_group['fluorescence_yield'][:], dtype=Float),
             decay_constant=np.asarray(rel_group['decay_constant'][:], dtype=Float),
             rad_offsets=np.asarray(rel_group['rad_offsets'][:], dtype=Index),
@@ -378,6 +424,7 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
         relaxation_data = AttenuationDataBase._validate_and_extract_relaxation(
             element=element,
             element_group=element_group,
+            num_energies=int(energy.size),
         )
 
         mac_table: NDArray[Any] = np.zeros(energy.size, dtype=MAC_dtype)
@@ -392,7 +439,7 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
         if candidate_path.suffix == '.h5' and candidate_path.is_file():
             table_path = candidate_path
         else:
-            table_path = Path(f'tables/{self._base_name}.h5')
+            table_path = _TABLES_DIR / f'{self._base_name}.h5'
         if not table_path.is_file():
             raise ValueError(f"Файл базы данных коэффициентов ослабления не найден: '{table_path}'.")
 
@@ -403,6 +450,17 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
         max_energies = []
 
         with h5py.File(table_path, 'r') as file:
+            if 'schema_version' in file.attrs:
+                raw_version = file.attrs['schema_version']
+                file_version = (
+                    raw_version.decode('utf-8') if isinstance(raw_version, (bytes, np.bytes_)) else str(raw_version)
+                )
+                if file_version != SCHEMA_VERSION:
+                    raise ValueError(
+                        f"Несовместимая версия схемы HDF5-базы '{table_path}': "
+                        f"ожидалась '{SCHEMA_VERSION}', получена '{file_version}'."
+                    )
+
             if len(file.keys()) == 0:
                 raise ValueError(f"Файл базы данных '{table_path}' не содержит групп элементов.")
 
@@ -425,9 +483,26 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
             else:
                 self._energy_range = np.array([max(min_energies), min(max_energies)], dtype=Float)
 
+        self.clear()
+        self._material_element_macs.clear()
         self._elements_MAC = loaded_mac
         self._elements_edges = loaded_edges
         self._elements_relaxation = loaded_relaxation
+
+    def __contains__(self, key: object) -> bool:
+        """Проверяет, поддерживается ли материал базой сечений (в кэше или лениво)."""
+        if super().__contains__(key):
+            return True
+        if not isinstance(key, Material) or len(key.composition_dict) == 0:
+            return False
+        return all(element in self._elements_MAC for element in key.composition_dict.keys())
+
+    def __missing__(self, material: Material) -> NDArray[Any]:
+        """Лениво интерполирует и кэширует таблицу ослабления для материала по первому обращению."""
+        if not isinstance(material, Material):
+            raise KeyError(material)
+        self.add_material(material)
+        return self[material]
 
     def add_materials(self, materials: Iterable[Material]) -> None:
         """Пакетно добавляет коллекцию материалов в базу данных."""
@@ -436,13 +511,15 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
 
     def add_material(self, material: Material) -> None:
         """Добавляет единичный материал в базу данных коэффициентов ослабления."""
-        if len(material.composition_dict) == 0:
+        comp_items = list(material.composition_dict.items())
+        num_elements = len(comp_items)
+        if num_elements == 0:
             raise ValueError(f"Материал '{material.name}' имеет пустой элементный состав.")
 
         process_field_names = tuple(processes_names.values())
         max_multiplicity: Dict[float, int] = {}
 
-        for element in material.composition_dict.keys():
+        for element, _ in comp_items:
             if element not in self._elements_MAC:
                 raise ValueError(
                     f"Химический элемент '{element}' материала '{material.name}' отсутствует в базе сечений."
@@ -464,21 +541,71 @@ class AttenuationDataBase(Dict[Material, NDArray[Any]]):
         array_of_mac: NDArray[Any] = np.zeros(array_of_energy.size, dtype=MAC_dtype)
         array_of_mac['Energy'] = array_of_energy
 
+        element_macs_by_process: Dict[str, NDArray[Float]] = {}
         for process_name in process_field_names:
+            elem_mac_matrix = np.zeros((array_of_energy.size, num_elements), dtype=Float)
             total_coeff = np.zeros(array_of_energy.size, dtype=Float)
-            for element, weight in material.composition_dict.items():
+            for elem_offset, (element, weight) in enumerate(comp_items):
                 el_table = self._elements_MAC[element]
-                el_energy = el_table['Energy']
-                el_coeff = el_table['Coefficient'][process_name]
                 interpolated_el = _interpolate_element_on_material_grid(
                     array_of_energy,
-                    el_energy,
-                    el_coeff,
+                    el_table['Energy'],
+                    el_table['Coefficient'][process_name],
                 )
+                elem_mac_matrix[:, elem_offset] = interpolated_el
                 total_coeff += Float(weight) * interpolated_el
             array_of_mac['Coefficient'][process_name] = total_coeff
+            element_macs_by_process[process_name] = elem_mac_matrix
 
-        self.update({material: array_of_mac})
+        self._material_element_macs[material] = (array_of_energy, element_macs_by_process)
+        self[material] = array_of_mac
+
+    def get_element_mac_matrix(
+        self,
+        material: Material,
+        process_name: str,
+        target_energy_grid: NDArray[Float],
+    ) -> NDArray[Float]:
+        """
+        Возвращает матрицу поэлементных массовых коэффициентов ослабления формы
+        (len(target_energy_grid), num_elements), повторно используя кэш add_material
+        при совпадении полной сетки или её непрерывного среза.
+        """
+        if process_name not in processes_names.values():
+            raise ValueError(f"Неизвестный физический процесс '{process_name}'.")
+
+        if material not in self._material_element_macs:
+            _ = self[material]
+
+        full_grid, proc_map = self._material_element_macs[material]
+        cached_matrix = proc_map[process_name]
+
+        target_len = target_energy_grid.size
+        if target_len == full_grid.size and np.array_equal(target_energy_grid, full_grid):
+            return cached_matrix
+
+        if target_len > 0 and full_grid.size >= target_len:
+            left_lo = int(np.searchsorted(full_grid, target_energy_grid[0], side='left'))
+            right_hi = int(np.searchsorted(full_grid, target_energy_grid[0], side='right'))
+            for start_idx in range(left_lo, right_hi):
+                end_idx = start_idx + target_len
+                if end_idx <= full_grid.size and np.array_equal(full_grid[start_idx:end_idx], target_energy_grid):
+                    return cached_matrix[start_idx:end_idx, :]
+
+        comp_items = list(material.composition_dict.items())
+        fallback_matrix = np.zeros((target_len, len(comp_items)), dtype=Float)
+        for elem_offset, (element, _) in enumerate(comp_items):
+            if element not in self._elements_MAC:
+                raise ValueError(
+                    f"Химический элемент '{element}' материала '{material.name}' отсутствует в базе сечений."
+                )
+            el_table = self._elements_MAC[element]
+            fallback_matrix[:, elem_offset] = _interpolate_element_on_material_grid(
+                target_energy_grid,
+                el_table['Energy'],
+                el_table['Coefficient'][process_name],
+            )
+        return fallback_matrix
 
 
 __all__ = [
@@ -488,6 +615,7 @@ __all__ = [
     "EADL_LABEL_TO_DESIGNATOR",
     "ElementRelaxationData",
     "RELAXATION_DATASET_NAMES",
+    "SCHEMA_VERSION",
     "processes_names",
     "processes_dtype",
     "MAC_dtype",

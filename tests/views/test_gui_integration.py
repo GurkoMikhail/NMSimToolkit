@@ -192,7 +192,7 @@ class TestGuiIntegrationAndFixes(unittest.TestCase):
         mgr._replenish_bank()
         # 1000 частиц / (100 MBq * 10^-9 ns^-1) ~ 10 000 нс = 10 мкс (а не 10 фс)
         self.assertEqual(int(mgr.bank.count_array[0]), 1000)
-        self.assertAlmostEqual(float(mgr.t_last / units.microsecond), 10.0, delta=1.5)
+        self.assertAlmostEqual(float(mgr.primary_source.t_last / units.microsecond), 10.0, delta=1.5)
 
     def test_orchestrator_session_telemetry_setup(self):
         """

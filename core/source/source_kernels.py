@@ -14,7 +14,6 @@ from numpy.typing import NDArray
 from core.other.typing_definitions import Energy, Float, ID, Index, Length, Species, Time
 from core.particles.particles import ParticleBank
 from core.physics.interaction_buffers import RNGContext, SecondaryActivationBuffer
-from core.physics.physics_buffer import AtomicRelaxationBank, MAX_RELAXATION_Z
 from core.source.source_buffer import (
     SourceBuffer,
     SpatialType,
@@ -242,6 +241,12 @@ def _sample_cone_direction(
     global_dx = m00 * local_dx + m01 * local_dy + m02 * local_dz
     global_dy = m10 * local_dx + m11 * local_dy + m12 * local_dz
     global_dz = m20 * local_dx + m21 * local_dy + m22 * local_dz
+    norm_sq = global_dx * global_dx + global_dy * global_dy + global_dz * global_dz
+    if norm_sq > 0.0:
+        inv_norm = 1.0 / math.sqrt(norm_sq)
+        global_dx *= inv_norm
+        global_dy *= inv_norm
+        global_dz *= inv_norm
     return Float(global_dx), Float(global_dy), Float(global_dz)
 
 
@@ -270,6 +275,7 @@ def _write_primary(
     nav_state = bank.navigation_state
 
     state.is_active[slot] = True
+    state.is_uncollided[slot] = True
     state.species[slot] = species_val
     state.energy[slot] = energy_val
     state.distance_traveled[slot] = Length(0.0)
@@ -366,23 +372,34 @@ def _compute_total_intensity(
 def _select_thinning_channel(
     initial_rate: NDArray[Float],
     decay_constant: NDArray[Float],
+    source_id: NDArray[Index],
     candidate_t: Float,
     threshold_x: Float,
 ) -> Tuple[Index, Float]:
     """
     Проверяет условие принятия кандидата времени candidate_t при прореживании Льюиса–Шедлера
-    и выбирает индекс сработавшего канала эмиссии (или -1 при отвержении), возвращая также
-    полную текущую интенсивность total_act_t.
+    и выбирает индекс сработавшего канала эмиссии (или -1 при отвержении). Второе значение
+    возвращает накопленную интенсивность total_act_t: полную суммарную активность всех каналов
+    при отвержении (accepted_channel == -1) или частичную сумму до принятого канала при
+    срабатывании (accepted_channel >= 0). Кэширует exp(-lambda * t) для смежных каналов одного источника.
     """
     num_channels = Index(initial_rate.shape[0])
     accepted_channel = Index(-1)
     total_act_t = Float(0.0)
     rem_threshold = threshold_x
+    prev_src_id = Index(-1)
+    prev_lam = Float(-1.0)
+    cached_exp = Float(1.0)
     for ch_i in range(num_channels):
         act_0 = initial_rate[ch_i]
         lam = decay_constant[ch_i]
+        src_i = source_id[ch_i]
         if lam > 0.0 and candidate_t != 0.0:
-            act_t = Float(act_0 * math.exp(-lam * candidate_t))
+            if src_i != prev_src_id or lam != prev_lam:
+                cached_exp = Float(math.exp(-lam * candidate_t))
+                prev_src_id = src_i
+                prev_lam = lam
+            act_t = Float(act_0 * cached_exp)
         else:
             act_t = act_0
         total_act_t = Float(total_act_t + act_t)
@@ -432,6 +449,7 @@ def inject_poisson_sources_kernel(
 
     initial_rate = source_buffer.initial_emission_rate
     decay_constant = source_buffer.decay_constant
+    source_id = source_buffer.source_id
 
     a_max = _compute_total_intensity(initial_rate, decay_constant, t_ref)
     if a_max <= 0.0 or not math.isfinite(a_max):
@@ -476,6 +494,7 @@ def inject_poisson_sources_kernel(
         accepted_channel, total_act_t = _select_thinning_channel(
             initial_rate,
             decay_constant,
+            source_id,
             candidate_t,
             threshold_x,
         )
@@ -506,89 +525,21 @@ def inject_poisson_sources_kernel(
     return injected, slot_cursor, current_t_last, current_pending
 
 
-@njit(cache=True, inline='always')
-def _sample_secondary_emission_time(
-    act_buffer: SecondaryActivationBuffer,
-    act_idx: Index,
-    relaxation_bank: AtomicRelaxationBank,
-    rng_ctx: RNGContext,
-) -> Time:
-    """
-    Разыгрывает мировое время испускания вторичной частицы для точки активации act_idx:
-        t_emit = t_act - ln(1 - u) / lambda_sec(Z, shell_idx).
-    При отсутствии задержки релаксации (shell_idx < 0 или lambda_sec <= 0) возвращает t_act без вызова ГСЧ.
-    """
-    t_act = act_buffer.activation_time[act_idx]
-    target_z = Index(act_buffer.target_z[act_idx])
-    local_shell = act_buffer.shell_idx[act_idx]
-
-    decay_lambda = Float(0.0)
-    if (
-        local_shell >= Index(0)
-        and target_z > Index(0)
-        and target_z <= Index(MAX_RELAXATION_Z)
-        and relaxation_bank.shell_offsets.shape[0] > target_z + 1
-    ):
-        s_start = relaxation_bank.shell_offsets[target_z]
-        s_end = relaxation_bank.shell_offsets[target_z + 1]
-        global_shell = Index(s_start + local_shell)
-        if global_shell < s_end:
-            decay_lambda = relaxation_bank.decay_constant[global_shell]
-
-    if decay_lambda > 0.0 and math.isfinite(decay_lambda):
-        rand_u = rng_ctx.next_double(rng_ctx.state_addr)
-        delta_t = -math.log(1.0 - rand_u) / decay_lambda
-        return Time(t_act + delta_t)
-    return Time(t_act)
-
-
-@njit(cache=True, inline='always')
-def _compact_activation_buffer_tail(
-    act_buffer: SecondaryActivationBuffer,
-    start_idx: Index,
-    total_count: Index,
-) -> None:
-    """Сдвигает невыгруженный хвост записей [start_idx .. total_count) в начало SecondaryActivationBuffer."""
-    if start_idx < total_count:
-        remaining = Index(total_count - start_idx)
-        for dst_i in range(remaining):
-            src_i = start_idx + dst_i
-            act_buffer.position.x[dst_i] = act_buffer.position.x[src_i]
-            act_buffer.position.y[dst_i] = act_buffer.position.y[src_i]
-            act_buffer.position.z[dst_i] = act_buffer.position.z[src_i]
-            act_buffer.direction.x[dst_i] = act_buffer.direction.x[src_i]
-            act_buffer.direction.y[dst_i] = act_buffer.direction.y[src_i]
-            act_buffer.direction.z[dst_i] = act_buffer.direction.z[src_i]
-            act_buffer.activation_time[dst_i] = act_buffer.activation_time[src_i]
-            act_buffer.energy[dst_i] = act_buffer.energy[src_i]
-            act_buffer.parent_ID[dst_i] = act_buffer.parent_ID[src_i]
-            act_buffer.species[dst_i] = act_buffer.species[src_i]
-            act_buffer.target_z[dst_i] = act_buffer.target_z[src_i]
-            act_buffer.shell_idx[dst_i] = act_buffer.shell_idx[src_i]
-            act_buffer.process_id[dst_i] = act_buffer.process_id[src_i]
-        act_buffer.cursor[0] = remaining
-    else:
-        act_buffer.cursor[0] = Index(0)
-
-
 @njit(cache=True)
 def inject_secondary_sources_kernel(
     bank: ParticleBank,
     act_buffer: SecondaryActivationBuffer,
-    relaxation_bank: AtomicRelaxationBank,
     stop_time: Float,
     rng_ctx: RNGContext,
     max_particles: Index = Index(-1),
     start_slot_cursor: Index = Index(0),
 ) -> Tuple[Index, Index]:
     """
-    Разряжает буфер наведенных вторичных источников SecondaryActivationBuffer в свободные слоты
-    банка частиц ParticleBank с пуассоновским розыгрышем времени испускания:
-        t_emit = t_act - ln(1 - u) / lambda_sec(Z, shell_idx).
+    Разряжает стек вторичных частиц SecondaryActivationBuffer в свободные слоты
+    банка частиц ParticleBank в порядке LIFO за O(1) на частицу без сдвига буфера.
 
-    Если в SecondaryActivationBuffer больше записей, чем свободных слотов в ParticleBank
-    (или достигнут лимит max_particles >= 0), необработанный хвост сдвигается в начало буфера
-    для выгрузки на следующем шаге.
+    Если направление в буфере нулевое, разыгрывается изотропное направление; иначе
+    сохраненный вектор нормируется. Частицы с emission_time >= stop_time отбрасываются.
     Возвращает кортеж (injected_count, next_slot_cursor).
     """
     slot_cursor = start_slot_cursor if start_slot_cursor >= Index(0) else Index(0)
@@ -598,6 +549,8 @@ def inject_secondary_sources_kernel(
     num_activations = act_buffer.cursor[0]
     if num_activations <= Index(0):
         return Index(0), slot_cursor
+    if num_activations > Index(act_buffer.capacity):
+        num_activations = Index(act_buffer.capacity)
 
     is_active = bank.state.is_active
     count_array = bank.count_array
@@ -606,23 +559,33 @@ def inject_secondary_sources_kernel(
 
     has_max_particles = max_particles >= Index(0)
     injected = Index(0)
-    act_idx = Index(0)
 
-    while act_idx < num_activations:
+    while num_activations > Index(0):
         if has_max_particles and injected >= max_particles:
             break
+
+        act_idx = Index(num_activations - Index(1))
+        t_emit = act_buffer.emission_time[act_idx]
+        if t_emit >= stop_time or not math.isfinite(t_emit):
+            num_activations -= Index(1)
+            continue
 
         while slot_cursor < capacity and is_active[slot_cursor]:
             slot_cursor += Index(1)
         if slot_cursor >= capacity:
             break
 
-        t_emit = _sample_secondary_emission_time(act_buffer, act_idx, relaxation_bank, rng_ctx)
-        if t_emit >= stop_time or not math.isfinite(t_emit):
-            act_idx += Index(1)
-            continue
-
-        dir_x, dir_y, dir_z = _sample_isotropic_direction(rng_ctx)
+        dx = act_buffer.direction.x[act_idx]
+        dy = act_buffer.direction.y[act_idx]
+        dz = act_buffer.direction.z[act_idx]
+        norm_sq = dx * dx + dy * dy + dz * dz
+        if norm_sq == 0.0:
+            dir_x, dir_y, dir_z = _sample_isotropic_direction(rng_ctx)
+        else:
+            inv_norm = Float(1.0 / math.sqrt(norm_sq))
+            dir_x = Float(dx * inv_norm)
+            dir_y = Float(dy * inv_norm)
+            dir_z = Float(dz * inv_norm)
 
         _write_primary(
             bank,
@@ -643,9 +606,9 @@ def inject_secondary_sources_kernel(
         next_id += ID(1)
         slot_cursor += Index(1)
         injected += Index(1)
-        act_idx += Index(1)
+        num_activations -= Index(1)
 
-    _compact_activation_buffer_tail(act_buffer, act_idx, num_activations)
+    act_buffer.cursor[0] = num_activations
     count_array[0] = Index(next_id)
     return injected, slot_cursor
 
@@ -661,8 +624,6 @@ __all__ = [
     "_emit_primary_from_source",
     "_compute_total_intensity",
     "_select_thinning_channel",
-    "_sample_secondary_emission_time",
-    "_compact_activation_buffer_tail",
     "inject_poisson_sources_kernel",
     "inject_secondary_sources_kernel",
 ]

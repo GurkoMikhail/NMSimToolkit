@@ -8,7 +8,6 @@ from core.physics.processes import (
     PhotoelectricEffect,
     CoherentScattering,
     ComptonScattering,
-    PairProduction,
     get_process_mapping,
     get_species_mapping,
 )
@@ -39,7 +38,6 @@ __all__ = [
     'PhotoelectricEffect',
     'CoherentScattering',
     'ComptonScattering',
-    'PairProduction',
     'get_process_mapping',
     'get_species_mapping',
     'PhysicsCompiler',

@@ -20,13 +20,14 @@
 ## 2. Станина томографа (`GantryNode`) и ОФЭКТ-кинематика
 
 Кинематика многоголовочных гамма-камер и ОФЭКТ/ПЭТ-сканеров сосредоточена в специализированных модулях:
-* `core/geometry/spect_kinematics.py`: аналитический расчет орбитальных матриц трансформаций кареток камер:
-  $$\mathbf{M}_{\text{orbit}} = \mathbf{T}(0, 0, z) \cdot \mathbf{R}_z(\theta_{\text{gantry}} + \Delta\theta_{\text{head}}) \cdot \mathbf{T}(0, R_{\text{orbit}}, 0) \cdot \mathbf{R}_{\text{tilt}}$$
-* Режимы расстановки детекторных головок:
-  * **Одиночная камера (Single Head):** фиксированный угол $0^\circ$;
-  * **Двухголовочная система 180° (Dual Head 180°):** $0^\circ$ и $180^\circ$ для симметричного сбора проекций;
-  * **Двухголовочная система 90° (Dual Head 90°):** кардиологическая геометрия (L-образная);
-  * **Трехголовочная система (Triple Head):** шаг $120^\circ$.
+* [`core/geometry/spect_kinematics.py`](../core/geometry/spect_kinematics.py): аналитический расчет орбитальных матриц трансформаций кареток камер (`compute_orbit_matrix`, `extract_orbit_parameters`, `compute_spect_poses`):
+  $$\mathbf{M}_{\text{orbit}} = \mathbf{T}\bigl((R_{\text{orbit}} + h)\cos\theta,\; (R_{\text{orbit}} + h)\sin\theta,\; z\bigr) \cdot \mathbf{R}_{\text{orient}}(\theta, \psi_{\text{roll}}), \quad \theta = \theta_{\text{gantry}} + \Delta\theta_{\text{head}}$$
+* **Конвенция единиц углов (`hepunits`):** В модулях ядра (`spect_kinematics.py`, `GantryNode`, `StepAndShootProtocolConfig`, метаданные HDF5) все углы задаются и возвращаются строго в **радианах** (`hepunits.rad == 1.0`, нормализация в полуинтервал $[0, 2\pi)$). Представление в градусах и взаимный пересчет `radians <-> degrees` изолированы исключительно на границе слоя GUI (`SceneViewportController`, `SpectOrbitKinematicConstraint`, `SPECTManipulator`, `StepAndShootProcedureViewModel`).
+* Режимы расстановки детекторных головок (в ядре / в UI):
+  * **Одиночная камера (Single Head):** фиксированный угол $0\text{ рад}$ ($0^\circ$);
+  * **Двухголовочная система 180° (Dual Head 180°):** $0$ и $\pi\text{ рад}$ ($0^\circ$ и $180^\circ$) для симметричного сбора проекций;
+  * **Двухголовочная система 90° (Dual Head 90°):** $0$ и $\pi/2\text{ рад}$ ($0^\circ$ и $90^\circ$, кардиологическая L-образная геометрия);
+  * **Трехголовочная система (Triple Head):** шаг $2\pi/3\text{ рад}$ ($120^\circ$).
 
 ---
 

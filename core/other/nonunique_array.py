@@ -1,10 +1,18 @@
+from collections.abc import Hashable
 from copy import copy
-from typing import Any, Dict, List, Self, Tuple, Type, Union
+from typing import Any, Dict, List, Optional, Self, Tuple, Type, Union
 
 import numpy as np
 from numpy.typing import NDArray
 
 __all__ = ['NonuniqueArray']
+
+
+def _is_hashable(value: Any) -> bool:
+    """Рекурсивная LBYL-проверка хешируемости элемента (включая вложенные tuple)."""
+    if isinstance(value, tuple):
+        return all(_is_hashable(item) for item in value)
+    return isinstance(value, Hashable)
 
 
 class NonuniqueArray(np.ndarray):
@@ -45,31 +53,25 @@ class NonuniqueArray(np.ndarray):
         self._element_list = list(new_list)
         self._element_to_index = {}
         for element_idx, element in enumerate(self._element_list):
-            try:
+            if _is_hashable(element):
                 self._element_to_index[element] = element_idx
-            except TypeError:
-                pass
 
     def _get_or_add_index(self, element: Any) -> int:
         """Получает существующий индекс элемента или добавляет новый за O(1)."""
-        try:
+        if _is_hashable(element):
             if element in self._element_to_index:
                 return self._element_to_index[element]
             element_idx = len(self._element_list)
             self._element_list.append(element)
             self._element_to_index[element] = element_idx
             return element_idx
-        except TypeError:
-            if element not in self._element_list:
-                self._element_list.append(element)
-            return self._element_list.index(element)
+        if element not in self._element_list:
+            self._element_list.append(element)
+        return self._element_list.index(element)
 
     def __contains__(self, key: Any) -> bool:
-        try:
-            if key in self._element_to_index:
-                return True
-        except TypeError:
-            pass
+        if _is_hashable(key) and key in self._element_to_index:
+            return True
         return key in self._element_list
 
     def __setitem__(self, key: Any, value: Any) -> None:
@@ -99,10 +101,7 @@ class NonuniqueArray(np.ndarray):
 
     def matching(self, value: Any) -> NDArray[np.bool_]:
         """Возвращает булеву маску совпадения элементов массива с заданным значением."""
-        try:
-            element_idx = self._element_to_index.get(value)
-        except TypeError:
-            element_idx = None
+        element_idx: Optional[int] = self._element_to_index.get(value) if _is_hashable(value) else None
         if element_idx is None:
             element_idx = self._element_list.index(value)
         indices = np.copy(self)

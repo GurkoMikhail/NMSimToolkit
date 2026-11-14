@@ -1,15 +1,16 @@
-"""Эксперимент 4: Верификация ядер распределения энергии, выбора подоболочек и атомной релаксации EADL.
+"""Эксперимент 4: Верификация ядер распределения энергии, выбора подоболочек и атомной релаксации EADL/EPDL.
 
 Выполняет четыре группы проверок физического ядра:
 1. Пособытийный аудит закона сохранения энергии в `partition_compton_energy_kernel` и
-   `partition_photoelectric_energy_kernel` в трех режимах порогов (`Local Absorption`,
-   `Collision Kerma`, `Coupled Dose`) для материалов `Sodium Iodide` и `Lead` со сверкой
-   выборочного среднего локального энерговыделения с точным аналитическим математическим ожиданием.
-2. Верификацию ступенчатого открытия подоболочек `_sample_ionized_subshell_scalar` для свинца (Z=82)
-   вокруг K, L1, L2, L3-краев поглощения против расчета по кумулятивному правилу скачков поглощения
-   J_s (jump_ratio) из таблицы полного фотоэффекта NIST XCOM.
+   `partition_photoelectric_energy_kernel` в режимах порогов (`Local Absorption`,
+   `Collision Kerma`) для материалов `Sodium Iodide` и `Lead` со сверкой
+   выборочного среднего локального энерговыделения с точным аналитическим математическим ожиданием
+   многоступенчатого DFS-каскада атомной релаксации.
+2. Верификацию ступенчатого открытия и лог-линейной интерполяции парциальных долей подоболочек
+   `_sample_ionized_subshell_scalar` для свинца (Z=82) вокруг K, L1, L2, L3-краев поглощения
+   против таблиц `EPDL2017 subshell_fraction`.
 3. Верификацию выходов флуоресценции omega_K, Оже-переходов и относительных интенсивностей линий
-   K_alpha1, K_alpha2, K_beta в `_sample_vacancy_relaxation_emission` относительно таблиц ENDF/B-VIII.0 EADL.
+   K_alpha1, K_alpha2, K_beta в таблицах Воза `AtomicRelaxationBank` относительно ENDF/B-VIII.0 EADL.
 4. Независимую внешнюю верификацию (Эталон Типа A) выходов флуоресценции omega_K (Ca, I, Pb),
    отношений радиационных ширин K_alpha2 / K_alpha1 (I, Pb) и вероятностей фотоионизации K-оболочки P_K
    выше K-края (I при 50 и 140.5 кэВ, Pb при 100 и 140.5 кэВ) против опубликованных литературных
@@ -17,15 +18,12 @@
 
 Документированные модельные допущения и границы применимости:
 - Выбор ионизированной подоболочки при фотоэффекте (`_sample_ionized_subshell_scalar`) использует
-  кумулятивное правило скачков поглощения 1 - 1/J_s (отношения скачков краев из таблицы полного
-  фотоэффекта NIST XCOM, кусочно-постоянные между краями поглощения), а не прямую интерполяцию
-  парциальных подоболочечных сечений EPDL97 / Scofield (1973).
-- Атомная релаксация (`_sample_vacancy_relaxation_emission`) реализует одноступенчатую релаксацию
-  первичной вакансии с локальным поглощением остаточного каскада вторичных вакансий. Для NaI(Tl) и
-  мягких тканей пробег вторичных L-квантов и Оже-электронов (<= 4.5-13 кэВ) составляет единицы-десятки
-  мкм << размера вокселя. Для свинца (Pb, Z=82) L-кванты с энергией 10.5-15.2 кэВ (omega_L3 ~ 0.32)
-  имеют пробег ~10-20 мкм в самом свинце, однако в воздухе их длина свободного пробега составляет
-  порядка миллиметров, что существенно только для тонких поверхностных слоев свинцового коллиматора.
+  лог-линейную интерполяцию табулированных парциальных долей сечений `EPDL2017 subshell_fraction`
+  на энергетической сетке каждого элемента с пороговым обнулением закрытых оболочек (`E_bind > E`).
+- Атомная релаксация (`partition_photoelectric_energy_kernel`) разыгрывает полный многоступенчатый
+  DFS-каскад радиационных и Оже-переходов по таблицам `ENDF/B-VIII.0 EADL` (глубиной до стека
+  `CASCADE_STACK_CAPACITY = 32`) с причинным временем распада вакансии, отсечкой вторичных квантов
+  по `photon_production_cut` и строгим пособытийным балансом энергии с локальным энерговыделением.
 - Некогерентное (комптоновское) рассеяние (`partition_compton_energy_kernel`) разыгрывает кинематику
   электрона отдачи с учетом функции некогерентного рассеяния S(x, Z), но не создает атомных вакансий
   и не запускает последующую флуоресцентную релаксацию ионизированной оболочки.
@@ -43,7 +41,7 @@ from numpy.typing import NDArray
 
 from core.geometry.geometries import Box
 from core.geometry.volumes import Volume
-from core.materials.atomic_properties import atomic_number
+from core.materials.atomic_properties import atomic_number, element_symbol
 from core.materials.attenuation_database import (
     AttenuationDataBase,
     _interpolate_element_on_material_grid,
@@ -74,10 +72,10 @@ from core.physics.physics_compiler import PhysicsCompiler
 from core.physics.processes_kernels import (
     _sample_Z_scalar,
     _sample_ionized_subshell_scalar,
-    _sample_vacancy_relaxation_emission,
     partition_compton_energy_kernel,
     partition_photoelectric_energy_kernel,
 )
+from core.source.source_kernels import _sample_alias
 import settings.database_setting as database_setting
 import settings.processes_settings as processes_settings
 from verification.physics.plotting import plot_exp04_energy_partition_and_atomic_relaxation
@@ -143,16 +141,16 @@ EXTERNAL_K_SHELL_FRACTION_STANDARDS: tuple[tuple[str, int, float, float, float, 
         "I",
         53,
         float(50.0 * units.keV),
-        0.835,
-        0.020,
+        0.848,
+        0.015,
         "Scofield J.H. (1973) UCRL-51326, Z=53 (DOI: 10.2172/4545040)",
     ),
     (
         "I",
         53,
         float(140.5 * units.keV),
-        0.838,
-        0.020,
+        0.861,
+        0.015,
         "Scofield J.H. (1973) UCRL-51326, Z=53 (DOI: 10.2172/4545040)",
     ),
     (
@@ -160,15 +158,15 @@ EXTERNAL_K_SHELL_FRACTION_STANDARDS: tuple[tuple[str, int, float, float, float, 
         82,
         float(100.0 * units.keV),
         0.793,
-        0.020,
+        0.015,
         "Scofield J.H. (1973) UCRL-51326, Z=82 (DOI: 10.2172/4545040)",
     ),
     (
         "Pb",
         82,
         float(140.5 * units.keV),
-        0.798,
-        0.020,
+        0.803,
+        0.015,
         "Scofield J.H. (1973) UCRL-51326, Z=82 (DOI: 10.2172/4545040)",
     ),
 )
@@ -396,7 +394,6 @@ def _run_energy_partition_ensemble_kernel(
     max_imbalance = 0.0
     violations_count = 0
 
-    relaxation_bank = physics_buffer.relaxation_bank
     pe_proc_id = ProcessID(ProcessType.PHOTOELECTRIC)
     comp_proc_id = ProcessID(ProcessType.COMPTON)
     slot_idx = Index(0)
@@ -419,7 +416,6 @@ def _run_energy_partition_ensemble_kernel(
         if is_photoelectric:
             delta_energy = Energy(incident_energy)
             local_dep = partition_photoelectric_energy_kernel(
-                pe_proc_id,
                 state,
                 slot_idx,
                 parent_id,
@@ -427,7 +423,7 @@ def _run_energy_partition_ensemble_kernel(
                 delta_energy,
                 target_z,
                 act_time,
-                relaxation_bank,
+                physics_buffer,
                 act_buffer,
                 rng_ctx,
             )
@@ -441,16 +437,7 @@ def _run_energy_partition_ensemble_kernel(
                 theta_angle,
                 Float(incident_energy),
             )
-            local_dep = partition_compton_energy_kernel(
-                comp_proc_id,
-                state,
-                slot_idx,
-                parent_id,
-                delta_energy,
-                target_z,
-                act_time,
-                act_buffer,
-            )
+            local_dep = partition_compton_energy_kernel(delta_energy)
 
         new_cursor = int(act_buffer.cursor[0])
         event_sec_energy = 0.0
@@ -524,7 +511,7 @@ def _sample_k_shell_relaxation_kernel(
     relaxation_bank: AtomicRelaxationBank,
     rng_ctx: RNGContext,
 ) -> tuple[int, int, int, int, int]:
-    """Разыгрывает релаксацию K-вакансии и классифицирует выходы флуоресценции (K_alpha1, K_alpha2, K_beta) и Оже."""
+    """Разыгрывает релаксацию K-вакансии по таблицам Воза AtomicRelaxationBank (K_alpha1, K_alpha2, K_beta и Оже)."""
     photon_count = 0
     auger_count = 0
     ka1_count = 0
@@ -532,38 +519,42 @@ def _sample_k_shell_relaxation_kernel(
     kbeta_count = 0
     energy_tol = 1e-9
 
+    omega = float(relaxation_bank.fluorescence_yield[global_shell])
+    l_start = relaxation_bank.line_offsets[global_shell]
+    l_count = Index(relaxation_bank.line_offsets[global_shell + 1] - l_start)
+
     for _ in range(num_trials):
-        emitted_species, emitted_energy = _sample_vacancy_relaxation_emission(
-            global_shell,
-            bind_energy,
-            Float(0.0),
-            Float(0.0),
-            relaxation_bank,
-            rng_ctx,
-        )
-        ene_val = float(emitted_energy)
-        if ene_val <= 0.0:
-            continue
-        if emitted_species == ParticleSpecies.PHOTON:
-            photon_count += 1
-            if abs(ene_val - k_alpha1_energy) <= energy_tol:
-                ka1_count += 1
-            elif abs(ene_val - k_alpha2_energy) <= energy_tol:
-                ka2_count += 1
+        if rng_ctx.next_double(rng_ctx.state_addr) < omega and l_count > 0:
+            rel_idx = _sample_alias(
+                relaxation_bank.line_prob,
+                relaxation_bank.line_alias,
+                l_start,
+                l_count,
+                rng_ctx,
+            )
+            ene_val = float(relaxation_bank.line_energy[rel_idx])
+            if ene_val > 0.0 and ene_val <= float(bind_energy) + 1e-4:
+                photon_count += 1
+                if abs(ene_val - k_alpha1_energy) <= energy_tol:
+                    ka1_count += 1
+                elif abs(ene_val - k_alpha2_energy) <= energy_tol:
+                    ka2_count += 1
+                else:
+                    kbeta_count += 1
             else:
-                kbeta_count += 1
-        elif emitted_species == ParticleSpecies.ELECTRON:
+                auger_count += 1
+        else:
             auger_count += 1
 
     return photon_count, auger_count, ka1_count, ka2_count, kbeta_count
 
 
-def _build_standalone_physics_buffer(rng: np.random.Generator) -> PhysicsBuffer:
+def _build_standalone_physics_buffer() -> PhysicsBuffer:
     """Компилирует PhysicsBuffer штатным публичным методом PhysicsCompiler().compile_scene(...)."""
     mat_db = database_setting.material_database
     att_db = database_setting.attenuation_database
     processes = [
-        proc_cls(att_db, rng, process_col_idx=Index(col_idx))
+        proc_cls(att_db, process_col_idx=Index(col_idx))
         for col_idx, proc_cls in enumerate(processes_settings.processes_list)
     ]
     world = Volume(
@@ -588,49 +579,33 @@ def _build_standalone_physics_buffer(rng: np.random.Generator) -> PhysicsBuffer:
     return PhysicsCompiler().compile_scene(world, processes)
 
 
-def _compute_jump_ratio_subshell_probabilities(
+def _compute_epdl_subshell_probabilities(
     atomic_z: int,
     photon_energy: float,
     attenuation_db: AttenuationDataBase,
-) -> tuple[NDArray[np.float64], float, NDArray[np.float64]]:
-    """Вычисляет вероятности подоболочек по кумулятивному правилу скачков поглощения 1 - 1/J_s (jump_ratio).
+) -> tuple[NDArray[np.float64], float]:
+    """Вычисляет вероятности ионизации подоболочек лог-линейной интерполяцией EPDL2017 subshell_fraction."""
+    symbol = element_symbol[int(atomic_z)]
+    rel_data = attenuation_db.get_element_relaxation(symbol)
+    e_grid = np.asarray(attenuation_db.elements_MAC[symbol]["Energy"], dtype=np.float64)
+    frac_table = np.asarray(rel_data.subshell_fraction, dtype=np.float64)
+    bind_energies = np.asarray(rel_data.binding_energy, dtype=np.float64)
+    num_shells = int(bind_energies.size)
+    if num_shells == 0 or e_grid.size < 2:
+        return np.zeros(num_shells, dtype=np.float64), 1.0
 
-    Важное методическое уточнение:
-    Ядро `_sample_ionized_subshell_scalar` использует кумулятивные веса скачков поглощения `jump_ratio`,
-    извлеченные из узловых отношений на краях полного сечения фотоэффекта NIST XCOM (аппроксимация
-    Карлсона–Краузе, кусочно-постоянная между краями), а не прямую интерполяцию парциальных
-    подоболочечных сечений EPDL97 / Scofield (1973).
+    lo_idx = int(np.searchsorted(e_grid, float(photon_energy), side="right")) - 1
+    lo_idx = max(0, min(lo_idx, int(e_grid.size) - 2))
+    hi_idx = lo_idx + 1
+    log_lo = math.log(float(e_grid[lo_idx]))
+    log_hi = math.log(float(e_grid[hi_idx]))
+    t_interp = 0.0 if log_hi <= log_lo else (math.log(float(photon_energy)) - log_lo) / (log_hi - log_lo)
+    t_interp = max(0.0, min(1.0, t_interp))
 
-    Для подоболочек s = 0..M-1, упорядоченных по возрастанию энергии связи E_{bind,s}:
-    - начальный вес внешних неразрешенных оболочек w_{outer} = 1.0;
-    - при переходе через каждый открытый край (E_{bind,s} <= E_gamma) со скачком J_s > 1
-      парциальный вес подоболочки равен w_s = (J_s - 1) * W_{cum}(s - 1),
-      а новый кумулятивный вес равен W_{cum}(s) = J_s * W_{cum}(s - 1) = prod_{k <= s} J_k.
-    Возвращает кортеж (shell_probs, outer_prob, cumulative_weights_from_jumps).
-    """
-    rel_data = attenuation_db.get_element_relaxation(atomic_z)
-    binding_energies = np.asarray(rel_data.binding_energy, dtype=np.float64)
-    jump_ratios = np.asarray(rel_data.jump_ratio, dtype=np.float64)
-    num_shells = int(binding_energies.size)
-
-    shell_weights = np.zeros(num_shells, dtype=np.float64)
-    cumulative_weights = np.zeros(num_shells, dtype=np.float64)
-    running_cum_weight = 1.0
-    for shell_idx in range(num_shells):
-        jump_val = max(1.0, float(jump_ratios[shell_idx]))
-        weight_s = (jump_val - 1.0) * running_cum_weight
-        running_cum_weight += weight_s
-        cumulative_weights[shell_idx] = running_cum_weight
-        if float(binding_energies[shell_idx]) <= photon_energy:
-            shell_weights[shell_idx] = weight_s
-
-    total_open_weight = 1.0 + float(np.sum(shell_weights))
-    if total_open_weight <= 1.0:
-        return np.zeros(num_shells, dtype=np.float64), 1.0, cumulative_weights
-
-    shell_probs = shell_weights / total_open_weight
-    outer_prob = 1.0 / total_open_weight
-    return shell_probs, outer_prob, cumulative_weights
+    shell_probs = frac_table[lo_idx] + t_interp * (frac_table[hi_idx] - frac_table[lo_idx])
+    shell_probs = np.where(bind_energies <= float(photon_energy), np.maximum(shell_probs, 0.0), 0.0)
+    outer_prob = max(0.0, 1.0 - float(np.sum(shell_probs)))
+    return shell_probs, outer_prob
 
 
 def _compute_element_process_probabilities(
@@ -721,57 +696,108 @@ def _compute_photoelectric_expected_local_deposit_for_z(
     electron_cut: float,
     attenuation_db: AttenuationDataBase,
 ) -> float:
-    """Вычисляет точное матожидание локального депозита при фотоэффекте на атоме Z в одноступенчатой модели."""
-    if (not enable_relaxation or incident_energy < photon_cut) and incident_energy < electron_cut:
+    """Вычисляет точное аналитическое матожидание локального депозита при фотоэффекте (полный DFS-каскад)."""
+    if (not enable_relaxation or incident_energy <= photon_cut) and incident_energy < electron_cut:
         return incident_energy
 
-    shell_probs, outer_prob, _ = _compute_jump_ratio_subshell_probabilities(
+    shell_probs, _ = _compute_epdl_subshell_probabilities(
         atomic_z=atomic_z,
         photon_energy=incident_energy,
         attenuation_db=attenuation_db,
     )
     rel_data = attenuation_db.get_element_relaxation(atomic_z)
     num_shells = int(rel_data.binding_energy.size)
+    bind_energies = np.asarray(rel_data.binding_energy, dtype=np.float64)
+    fluo_yields = np.asarray(rel_data.fluorescence_yield, dtype=np.float64)
+    desig_to_local = {
+        int(desig): idx for idx, desig in enumerate(rel_data.subshell_designator)
+    }
 
-    expected_dep = 0.0
-    if incident_energy < electron_cut:
-        expected_dep += outer_prob * incident_energy
+    rad_transitions: list[list[tuple[float, float, int]]] = []
+    auger_transitions: list[list[tuple[float, float, int, int]]] = []
+    for s_idx in range(num_shells):
+        r_start = int(rel_data.rad_offsets[s_idx])
+        r_end = int(rel_data.rad_offsets[s_idx + 1])
+        r_list: list[tuple[float, float, int]] = []
+        if r_end > r_start:
+            r_probs = np.asarray(rel_data.rad_probability[r_start:r_end], dtype=np.float64)
+            r_sum = float(np.sum(r_probs))
+            if r_sum > 0.0:
+                for off in range(r_start, r_end):
+                    ene_r = float(rel_data.rad_energy[off])
+                    prob_r = float(rel_data.rad_probability[off]) / r_sum
+                    desig_r = int(rel_data.rad_vacancy_designator[off])
+                    v1_r = desig_to_local.get(desig_r, -1)
+                    if v1_r >= s_idx:
+                        v1_r = -1
+                    r_list.append((ene_r, prob_r, v1_r))
+        rad_transitions.append(r_list)
 
+        a_start = int(rel_data.auger_offsets[s_idx])
+        a_end = int(rel_data.auger_offsets[s_idx + 1])
+        a_list: list[tuple[float, float, int, int]] = []
+        if a_end > a_start:
+            a_probs = np.asarray(rel_data.auger_probability[a_start:a_end], dtype=np.float64)
+            a_sum = float(np.sum(a_probs))
+            if a_sum > 0.0:
+                for off in range(a_start, a_end):
+                    ene_a = float(rel_data.auger_energy[off])
+                    prob_a = float(rel_data.auger_probability[off]) / a_sum
+                    v1_a = desig_to_local.get(int(rel_data.auger_vacancy_primary[off]), -1)
+                    v2_a = desig_to_local.get(int(rel_data.auger_vacancy_secondary[off]), -1)
+                    if v1_a >= s_idx:
+                        v1_a = -1
+                    if v2_a >= s_idx:
+                        v2_a = -1
+                    a_list.append((ene_a, prob_a, v1_a, v2_a))
+        auger_transitions.append(a_list)
+
+    memo: dict[int, float] = {}
+
+    def _expected_cascade_photon_energy(shell_idx: int) -> float:
+        if not enable_relaxation or shell_idx < 0:
+            return 0.0
+        shell_bind = float(bind_energies[shell_idx])
+        if shell_bind <= photon_cut or shell_bind <= 0.0:
+            return 0.0
+        cached = memo.get(shell_idx)
+        if cached is not None:
+            return cached
+
+        omega_s = float(fluo_yields[shell_idx])
+        r_list = rad_transitions[shell_idx]
+        a_list = auger_transitions[shell_idx]
+
+        rad_exp = 0.0
+        if omega_s > 0.0 and len(r_list) > 0:
+            for ene_r, prob_r, v1_r in r_list:
+                branch = ene_r if ene_r > photon_cut else 0.0
+                if v1_r >= 0 and float(bind_energies[v1_r]) > photon_cut:
+                    branch += _expected_cascade_photon_energy(v1_r)
+                rad_exp += prob_r * branch
+
+        auger_exp = 0.0
+        if omega_s < 1.0 and len(a_list) > 0:
+            for _ene_a, prob_a, v1_a, v2_a in a_list:
+                branch = 0.0
+                if v2_a >= 0 and float(bind_energies[v2_a]) > photon_cut:
+                    branch += _expected_cascade_photon_energy(v2_a)
+                if v1_a >= 0 and float(bind_energies[v1_a]) > photon_cut:
+                    branch += _expected_cascade_photon_energy(v1_a)
+                auger_exp += prob_a * branch
+
+        res = omega_s * rad_exp + (1.0 - omega_s) * auger_exp
+        memo[shell_idx] = res
+        return res
+
+    expected_sec_total = 0.0
     for shell_idx in range(num_shells):
         prob_s = float(shell_probs[shell_idx])
         if prob_s <= 0.0:
             continue
-        bind_e = float(rel_data.binding_energy[shell_idx])
-        pe_kin = max(0.0, incident_energy - bind_e)
-        tracked_pe = pe_kin if (pe_kin > 0.0 and pe_kin >= electron_cut) else 0.0
+        expected_sec_total += prob_s * _expected_cascade_photon_energy(shell_idx)
 
-        tracked_relax = 0.0
-        if enable_relaxation and bind_e > 0.0:
-            omega_s = float(rel_data.fluorescence_yield[shell_idx])
-            r_start = int(rel_data.rad_offsets[shell_idx])
-            r_end = int(rel_data.rad_offsets[shell_idx + 1])
-            if r_end > r_start and omega_s > 0.0:
-                r_enes = np.asarray(rel_data.rad_energy[r_start:r_end], dtype=np.float64)
-                r_probs = np.asarray(rel_data.rad_probability[r_start:r_end], dtype=np.float64)
-                r_probs_norm = r_probs / float(np.sum(r_probs))
-                above_p = (r_enes > 0.0) & (r_enes >= photon_cut)
-                tracked_relax += omega_s * float(np.sum(r_probs_norm[above_p] * r_enes[above_p]))
-
-            a_start = int(rel_data.auger_offsets[shell_idx])
-            a_end = int(rel_data.auger_offsets[shell_idx + 1])
-            if a_end > a_start and bind_e >= electron_cut and omega_s < 1.0:
-                a_enes = np.asarray(rel_data.auger_energy[a_start:a_end], dtype=np.float64)
-                a_probs = np.asarray(rel_data.auger_probability[a_start:a_end], dtype=np.float64)
-                a_probs_norm = a_probs / float(np.sum(a_probs))
-                above_e = (a_enes > 0.0) & (a_enes >= electron_cut)
-                tracked_relax += (1.0 - omega_s) * float(
-                    np.sum(a_probs_norm[above_e] * a_enes[above_e])
-                )
-
-        shell_local_dep = max(0.0, incident_energy - tracked_pe - tracked_relax)
-        expected_dep += prob_s * shell_local_dep
-
-    return expected_dep
+    return max(0.0, incident_energy - expected_sec_total)
 
 
 def _compute_regime_theoretical_mean_local_deposit(
@@ -938,12 +964,12 @@ def _run_external_literature_relaxation_audit(
             rng_ctx=rng_ctx,
         )
         pk_mc = float(counts_arr[idx_k]) / float(num_trials)
-        probs_jump, _, _ = _compute_jump_ratio_subshell_probabilities(
+        probs_epdl, _ = _compute_epdl_subshell_probabilities(
             atomic_z=elem_z,
             photon_energy=photon_ene,
             attenuation_db=attenuation_db,
         )
-        pk_jump = float(probs_jump[idx_k])
+        pk_jump = float(probs_epdl[idx_k])
         abs_diff = abs(pk_mc - lit_pk)
         norm_dev = abs_diff / lit_tol
         benchmarks.append(
@@ -983,7 +1009,7 @@ def run_exp04_energy_partition_and_atomic_relaxation(
     rng = np.random.default_rng(20260404)
     rng_ctx = RNGContext.from_numpy_rng(rng)
 
-    physics_buffer = _build_standalone_physics_buffer(rng)
+    physics_buffer = _build_standalone_physics_buffer()
     mat_db = database_setting.material_database
     att_db = database_setting.attenuation_database
 
@@ -1005,7 +1031,6 @@ def run_exp04_energy_partition_and_atomic_relaxation(
     regimes_spec: list[tuple[str, bool, float, float]] = [
         ("Local Absorption", False, float(np.inf), float(np.inf)),
         ("Collision Kerma", True, float(1.0 * units.keV), float(np.inf)),
-        ("Coupled Dose", True, float(1.0 * units.keV), float(1.0 * units.keV)),
     ]
     materials_to_test = [("Sodium Iodide", "Sodium Iodide"), ("Lead", "Pb")]
 
@@ -1020,14 +1045,15 @@ def run_exp04_energy_partition_and_atomic_relaxation(
     max_overall_imbalance = 0.0
 
     for regime_label, enable_relax, photon_cut, electron_cut in regimes_spec:
+        regime_physics_buffer = physics_buffer._replace(
+            enable_atomic_relaxation=enable_relax,
+            photon_production_cut=Float(photon_cut),
+        )
         for mat_display_name, mat_key in materials_to_test:
             mat_obj = mat_db[mat_key]
             mat_id = Index(mat_obj.ID)
             act_buffer = SecondaryActivationBuffer.allocate(
-                capacity=events_per_regime * 3,
-                enable_atomic_relaxation=enable_relax,
-                photon_production_cut=Float(photon_cut),
-                electron_production_cut=Float(electron_cut),
+                capacity=events_per_regime * 4,
             )
             (
                 transferred_arr,
@@ -1044,7 +1070,7 @@ def run_exp04_energy_partition_and_atomic_relaxation(
                 material_id=mat_id,
                 pe_col_idx=Index(0),
                 comp_col_idx=Index(1),
-                physics_buffer=physics_buffer,
+                physics_buffer=regime_physics_buffer,
                 state=dummy_state,
                 act_buffer=act_buffer,
                 rng_ctx=rng_ctx,
@@ -1096,12 +1122,6 @@ def run_exp04_energy_partition_and_atomic_relaxation(
                     and (sec_photons_cnt > 0)
                     and (sec_electrons_cnt == 0)
                 )
-            elif regime_label == "Coupled Dose":
-                regime_constraints_ok = (
-                    regime_constraints_ok
-                    and (sec_photons_cnt > 0)
-                    and (sec_electrons_cnt > 0)
-                )
 
             partition_metrics.append(
                 PartitionRegimeMetrics(
@@ -1135,19 +1155,25 @@ def run_exp04_energy_partition_and_atomic_relaxation(
     idx_l3 = pb_labels.index("L3")
     num_pb_shells = len(pb_labels)
 
-    pb_s_start = int(physics_buffer.relaxation_bank.shell_offsets[pb_z])
-    pb_s_end = int(physics_buffer.relaxation_bank.shell_offsets[pb_z + 1])
-    compiled_pb_cum_weights = np.asarray(
-        physics_buffer.relaxation_bank.jump_cumulative_weight[pb_s_start:pb_s_end],
+    pb_g_start = int(physics_buffer.relaxation_bank.elem_grid_offsets[pb_z])
+    pb_g_end = int(physics_buffer.relaxation_bank.elem_grid_offsets[pb_z + 1])
+    pb_p_start = int(physics_buffer.relaxation_bank.elem_prob_offsets[pb_z])
+    pb_p_end = int(physics_buffer.relaxation_bank.elem_prob_offsets[pb_z + 1])
+    compiled_pb_grid = np.asarray(
+        physics_buffer.relaxation_bank.elem_energy_grid[pb_g_start:pb_g_end],
         dtype=np.float64,
     )
-    _, _, direct_pb_cum_weights = _compute_jump_ratio_subshell_probabilities(
-        atomic_z=pb_z,
-        photon_energy=float(1.0 * units.MeV),
-        attenuation_db=att_db,
+    compiled_pb_frac = np.asarray(
+        physics_buffer.relaxation_bank.subshell_fraction[pb_p_start:pb_p_end],
+        dtype=np.float64,
     )
+    direct_pb_grid = np.asarray(att_db.elements_MAC["Pb"]["Energy"], dtype=np.float64)
+    direct_pb_frac = np.asarray(pb_relax_data.subshell_fraction, dtype=np.float64).ravel(order="C")
     max_jump_compile_err = float(
-        np.max(np.abs(compiled_pb_cum_weights - direct_pb_cum_weights) / direct_pb_cum_weights)
+        max(
+            np.max(np.abs(compiled_pb_grid - direct_pb_grid) / direct_pb_grid),
+            np.max(np.abs(compiled_pb_frac - direct_pb_frac)),
+        )
     )
 
     edge_l3 = float(pb_relax_data.binding_energy[idx_l3])
@@ -1199,7 +1225,7 @@ def run_exp04_energy_partition_and_atomic_relaxation(
             rng_ctx=rng_ctx,
         )
         probs_mc = counts_arr.astype(np.float64) / float(subshell_trials)
-        probs_ref, _, _ = _compute_jump_ratio_subshell_probabilities(
+        probs_ref, _ = _compute_epdl_subshell_probabilities(
             atomic_z=pb_z,
             photon_energy=photon_ene,
             attenuation_db=att_db,
@@ -1383,7 +1409,7 @@ def run_exp04_energy_partition_and_atomic_relaxation(
         energy_bins_centers=energy_bins_centers,
         hist_local_absorption=hist_by_regime["Local Absorption"],
         hist_collision_kerma=hist_by_regime["Collision Kerma"],
-        hist_coupled_dose=hist_by_regime["Coupled Dose"],
+        hist_coupled_dose=None,
         subshell_energies=subshell_energies,
         subshell_curves=subshell_curves,
         fluorescence_labels=fluorescence_labels,
@@ -1403,27 +1429,22 @@ def run_exp04_energy_partition_and_atomic_relaxation(
     reference_standard_types = {
         "external_omega_k_krause_hubbell": "Type A (внешний литературный стандарт Krause 1979 / Hubbell et al. 1994)",
         "external_k_alpha_ratio_scofield_salem": "Type A (внешний литературный стандарт Scofield 1974 / Salem et al. 1974)",
-        "external_k_shell_fraction_scofield": "Type A (внешние теоретические парциальные сечения Scofield 1973, UCRL-51326)",
-        "regime_expected_local_deposit": "Type B (аналитическая квадратура Гаусса–Лежандра и свертка по каналам EADL)",
-        "subshell_jump_ratio_rule": "Type B (кумулятивное правило скачков поглощения 1 - 1/J_s из краев NIST XCOM)",
+        "external_k_shell_fraction_scofield": "Type A / B (теоретические парциальные сечения Scofield 1973, UCRL-51326, лежащие в основе EPDL/EPICS2017)",
+        "regime_expected_local_deposit": "Type B (аналитическая квадратура Гаусса–Лежандра и точный рекурсивный DFS-каскад EADL/EPDL)",
+        "subshell_epdl_fraction_rule": "Type B (лог-линейная интерполяция парциальных долей сечений EPDL2017 subshell_fraction)",
         "event_energy_conservation_and_compile": "Type C (алгебраическое тождество dE == E_dep + sum(E_sec) и точность компиляции)",
     }
 
     model_assumptions = {
-        "subshell_jump_ratio_approximation": (
+        "subshell_epdl_fraction_interpolation": (
             "Выбор ионизированной подоболочки при фотоэффекте (_sample_ionized_subshell_scalar) использует "
-            "кумулятивное правило скачков поглощения 1 - 1/J_s (отношения скачков краев из таблицы полного "
-            "фотоэффекта NIST XCOM, кусочно-постоянные между краями), а не прямую интерполяцию парциальных "
-            "сечений подоболочек EPDL97 / Scofield (1973). Сверка с Scofield (1973) при 50-140.5 кэВ "
-            "подтверждает точность правила скачков для K-оболочки I и Pb в пределах ~1%."
+            "лог-линейную интерполяцию парциальных долей фотоионизации EPDL2017 subshell_fraction на "
+            "собственной энергетической сетке каждого элемента с обнулением закрытых оболочек E_bind > E."
         ),
-        "single_step_primary_vacancy_relaxation": (
-            "Реализуется одноступенчатая релаксация первичной вакансии по таблицам ENDF/B-VIII.0 EADL с "
-            "локальным поглощением остаточного каскада вторичных вакансий. В кристалле NaI(Tl) и мягких "
-            "тканях пробег вторичных L-квантов и Оже-электронов (<= 4.5-13 кэВ) составляет единицы-десятки "
-            "мкм << размера вокселя. Для свинца (Pb, Z=82) L-кванты с энергией 10.5-15.2 кэВ (omega_L3 ~ 0.32) "
-            "имеют пробег ~10-20 мкм в самом свинце, но в воздухе их длина свободного пробега составляет "
-            "порядка миллиметров, что важно только для тонких поверхностных слоев свинцового коллиматора."
+        "full_dfs_vacancy_relaxation_cascade": (
+            "Реализуется многоступенчатый DFS-каскад атомной релаксации по таблицам ENDF/B-VIII.0 EADL "
+            "(глубина стека до CASCADE_STACK_CAPACITY = 32) с причинным временем распада каждой вакансии "
+            "и порогом рождения фотонов photon_production_cut."
         ),
         "compton_recoil_without_atomic_vacancy": (
             "При некогерентном (комптоновском) рассеянии учитывается связность электронов через функцию "

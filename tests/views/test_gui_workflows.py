@@ -133,7 +133,7 @@ class TestGUIIntegrationFixes(unittest.TestCase):
         # Проверяем local_matrix
         cam_vm.local_matrix = compute_orbit_matrix(
             radius=orbit_radius_face,
-            angle=90.0,
+            angle=float(np.radians(90.0)),
             z=10.0,
             half_thickness=cam_vm.half_thickness,
         )
@@ -520,7 +520,7 @@ class TestGUIIntegrationFixes(unittest.TestCase):
         face_radius = 280.0
         cam_vm.local_matrix = compute_orbit_matrix(
             radius=face_radius,
-            angle=45.0,
+            angle=float(np.radians(45.0)),
             z=15.0,
             half_thickness=cam_vm.half_thickness,
         )

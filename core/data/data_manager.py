@@ -91,6 +91,8 @@ class DataManager(threading.Thread):
         self._elapsed_real_time: Optional[float] = None
         self._error_message: Optional[str] = None
         self._runtime_summary: Optional[Dict[str, Any]] = None
+        self._open_file: Optional[h5py.File] = None
+        self._keep_file_open: bool = False
 
     @property
     def consumed_chunk_types(self) -> FrozenSet[ChunkType]:
@@ -288,12 +290,6 @@ class DataManager(threading.Thread):
                                     "pending_arrival_time": pending_arrival_val,
                                     "batch_capacity": batch_capacity_val,
                                     "emitted_primaries": int(task_item.attrs.get("emitted_primaries", 0)),
-                                    "secondary_activations": (
-                                        dict(task_item["secondary_activations"].attrs)
-                                        if "secondary_activations" in task_item
-                                        and isinstance(task_item["secondary_activations"], h5py.Group)
-                                        else None
-                                    ),
                                 }
 
                         if not has_completed_tasks:
@@ -373,16 +369,16 @@ class DataManager(threading.Thread):
         """
         units_map: Dict[str, str] = {
             "gantry_angle": "rad",
-            "angular_step": "deg",
+            "angular_step": "rad",
             "orbit_radius": "mm",
-            "frame_duration": "s",
-            "exposure_time": "s",
+            "frame_duration": "ns",
+            "exposure_time": "ns",
             "elapsed_real_time": "s",
             "crystal_dimensions": "mm",
             "collimator_hole_diameter": "mm",
             "collimator_hole_length": "mm",
             "collimator_septa_thickness": "mm",
-            "half_life": "s",
+            "half_life": "ns",
             "simulated_activity": "Bq",
         }
 
@@ -548,7 +544,7 @@ class DataManager(threading.Thread):
                     total_duration += (
                         float(candidate_task.attrs["actual_stop_time"])
                         - float(candidate_task.attrs["actual_start_time"])
-                    ) / float(units.s)
+                    ) / float(units.ns)
                 elif "frame_duration" in candidate_task.attrs:
                     has_runtime_durations = True
                     total_duration += float(candidate_task.attrs["frame_duration"])
@@ -575,6 +571,15 @@ class DataManager(threading.Thread):
         except (OSError, RuntimeError, KeyError, ValueError) as write_error:
             _logger.error(f"Ошибка финализации метаданных: {write_error}", exc_info=True)
 
+    def _close_open_file(self) -> None:
+        """Закрывает удерживаемый дескриптор HDF5, если он открыт."""
+        if self._open_file is not None:
+            try:
+                self._open_file.flush()
+            finally:
+                self._open_file.close()
+                self._open_file = None
+
     def run(self) -> None:
         """
         Извлекает чанки из очереди до получения сигнала 'stop'.
@@ -582,6 +587,15 @@ class DataManager(threading.Thread):
         if self.queue is None:
             return
 
+        self._keep_file_open = (self.lock is None) and (not self.swmr)
+        try:
+            self._run_loop()
+        finally:
+            self._keep_file_open = False
+            self._close_open_file()
+
+    def _run_loop(self) -> None:
+        """Основной цикл обработки чанков и финализации в рабочем потоке."""
         if not self._is_initialized:
             self.initialize_metadata()
 
@@ -654,6 +668,12 @@ class DataManager(threading.Thread):
         elif isinstance(data, np.ndarray):
             data.flags.writeable = False
 
+        pending_parent_ids = chunk.get("pending_parent_ids")
+        if isinstance(pending_parent_ids, np.ndarray):
+            pending_copy = np.array(pending_parent_ids, copy=True)
+            pending_copy.flags.writeable = False
+            chunk["pending_parent_ids"] = pending_copy
+
         return chunk
 
     def _write_with_retry(self, write_func: Any) -> None:
@@ -665,6 +685,12 @@ class DataManager(threading.Thread):
         def do_write() -> None:
             for retry_index in range(retries_count):
                 try:
+                    if self._keep_file_open:
+                        if self._open_file is None or not self._open_file.id.valid:
+                            self._open_file = h5py.File(self.filename, "a")
+                        write_func(self._open_file)
+                        return
+
                     open_kwargs: Dict[str, Any] = {"libver": "latest"} if self.swmr else {}
                     with h5py.File(self.filename, "a", **open_kwargs) as file_handle:
                         if self.swmr and not file_handle.swmr_mode:
@@ -678,6 +704,12 @@ class DataManager(threading.Thread):
                         file_handle.flush()
                     return
                 except (OSError, BlockingIOError):
+                    if self._open_file is not None:
+                        try:
+                            self._open_file.close()
+                        except (OSError, RuntimeError):
+                            pass
+                        self._open_file = None
                     if retry_index == retries_count - 1:
                         raise
                     time.sleep(0.1)

@@ -10,11 +10,12 @@ from core.geometry.geometries import Box
 from core.geometry.geometry_compiler import GeometryCompiler
 from core.geometry.volumes import Volume
 from core.materials.attenuation_database import _interpolate_element_on_material_grid
-from core.materials.material_bank import MaterialBank, MaterialInfoDType, MaterialPointerDType
+from core.materials.material_bank import MaterialBank, MaterialPointerDType
 from core.materials.materials import Material
 from core.other.typing_definitions import (
     CFuncAddress,
     Charge,
+    Energy,
     Float,
     ID,
     Index,
@@ -34,7 +35,7 @@ from core.physics.interaction_buffers import (
     SecondaryActivationBuffer,
     SimulationDataBuffer,
 )
-from core.physics.physics_buffer import ElementCSR, PhysicsBuffer
+from core.physics.physics_buffer import ElementCSR, PhysicsBuffer, WoodcockMajorantBank
 from core.physics.physics_compiler import PhysicsCompiler
 from core.physics.processes import (
     CoherentScattering,
@@ -204,7 +205,6 @@ class TestProcessesSoA(unittest.TestCase):
         self.assertGreater(float(np.max(cos_thetas)), 0.9)
 
     def _create_mock_physics_buffer(self) -> PhysicsBuffer:
-        mat_info = np.zeros(2, dtype=MaterialInfoDType)
         mat_pointers = np.zeros(2, dtype=MaterialPointerDType)
         mat_pointers[0]["start_idx"] = 0
         mat_pointers[0]["length"] = 2
@@ -219,7 +219,6 @@ class TestProcessesSoA(unittest.TestCase):
         log_e_max = Float(np.log(20.0))
         lookup_num_bins = 4
         material_bank = MaterialBank(
-            mat_info_buffer=mat_info,
             mat_pointers=mat_pointers,
             physics_energy_grid=physics_energy_grid,
             physics_lac_table=physics_lac_table,
@@ -243,6 +242,7 @@ class TestProcessesSoA(unittest.TestCase):
         return PhysicsBuffer(
             material_bank=material_bank,
             majorant_material_map=np.array([0, 1], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(2),
             woodcock_function_pointers=np.zeros(2, dtype=CFuncAddress),
             element_csr=csr,
             relaxation_bank=PhysicsCompiler()._build_atomic_relaxation_bank(
@@ -395,6 +395,7 @@ class TestProcessesSoA(unittest.TestCase):
         phys_buf = PhysicsBuffer(
             material_bank=mat_bank,
             majorant_material_map=np.array([lead.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(1),
             woodcock_function_pointers=np.zeros(1, dtype=CFuncAddress),
             element_csr=csr,
             relaxation_bank=compiler._build_atomic_relaxation_bank(
@@ -467,6 +468,7 @@ class TestProcessesSoA(unittest.TestCase):
         phys_buf = PhysicsBuffer(
             material_bank=mat_bank,
             majorant_material_map=np.array([nai.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(1),
             woodcock_function_pointers=np.zeros(1, dtype=CFuncAddress),
             element_csr=csr,
             relaxation_bank=compiler._build_atomic_relaxation_bank(
@@ -707,45 +709,65 @@ class TestProcessesSoA(unittest.TestCase):
     def test_secondary_activation_buffer_and_activation_time_kinematics(self) -> None:
         """
         Проверка Фазы 3:
-        1. Предвыделение SecondaryActivationBuffer на базе Vector3DSoA, курсора и параметров отсечки.
-        2. Точный релятивистский расчет мирового времени точки активации t_act = t_emit + l / v(E, m_0)
-           для фотонов (v = c) и массивных электронов.
+        1. Предвыделение SecondaryActivationBuffer (стек отложенной эмиссии), курсора и disabled()-заглушки;
+           fail-fast отказ SimulationManager при попытке задать конечный или NaN-порог electron_production_cut.
+        2. Точный расчет мирового времени точки активации t_act = t_emit + l / c_light для фотонов.
         """
-        act_buf = SecondaryActivationBuffer.allocate(
-            capacity=16,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(50.0 * units.keV),
+        tiny_world = Volume(
+            geometry=Box(10.0 * units.mm, 10.0 * units.mm, 10.0 * units.mm),
+            material=material_database["Air, Dry (near sea level)"],
+            name="TinyWorld",
         )
+        tiny_world.add_child(
+            Source.from_point(
+                activity=Float(100.0 * units.Bq),
+                energy=Float(140.5 * units.keV),
+                half_life=Float(np.inf),
+                name="TinySrc",
+            )
+        )
+        prop_cfg = ParticlePropagator(processes_list=[PhotoelectricEffect])
+
+        with self.assertRaises(ValueError):
+            SimulationManager(
+                scene=tiny_world,
+                propagator=prop_cfg,
+                start_time=Float(0.0),
+                stop_time=None,
+                particles_number=10,
+                batch_capacity=10,
+                enable_atomic_relaxation=True,
+                photon_production_cut=Float(1.0 * units.keV),
+                electron_production_cut=Float(50.0 * units.keV),
+            )
+        with self.assertRaises(ValueError):
+            SimulationManager(
+                scene=tiny_world,
+                propagator=prop_cfg,
+                start_time=Float(0.0),
+                stop_time=None,
+                particles_number=10,
+                batch_capacity=10,
+                enable_atomic_relaxation=True,
+                photon_production_cut=Float(1.0 * units.keV),
+                electron_production_cut=Float(np.nan),
+            )
+
+        act_buf = SecondaryActivationBuffer.allocate(capacity=16)
         self.assertTrue(act_buf.is_enabled)
         self.assertEqual(act_buf.capacity, 16)
         self.assertEqual(act_buf.cursor_value, 0)
         self.assertEqual(act_buf.remaining_capacity, 16)
-        self.assertTrue(act_buf.enable_atomic_relaxation)
-        self.assertAlmostEqual(float(act_buf.photon_production_cut), float(1.0 * units.keV), places=12)
-        self.assertAlmostEqual(float(act_buf.electron_production_cut), float(50.0 * units.keV), places=12)
+
+        disabled_buf = SecondaryActivationBuffer.disabled()
+        self.assertFalse(disabled_buf.is_enabled)
+        self.assertEqual(disabled_buf.capacity, 0)
 
         t_emit = Time(10.0 * units.ns)
         distance = Float(300.0 * units.mm)
-        t_photon = _compute_activation_time(
-            t_emit,
-            distance,
-            Float(0.140 * units.MeV),
-            Species(ParticleSpecies.PHOTON),
-        )
+        t_photon = _compute_activation_time(t_emit, distance)
         expected_photon_t = float(t_emit + distance / units.c_light)
         self.assertAlmostEqual(float(t_photon), expected_photon_t, places=12)
-
-        e_kin = Float(0.510998910 * units.MeV)  # T == m_e c^2 -> gamma = 2, beta = sqrt(3)/2
-        t_electron = _compute_activation_time(
-            t_emit,
-            distance,
-            e_kin,
-            Species(ParticleSpecies.ELECTRON),
-        )
-        expected_beta = float(np.sqrt(1.0 - (float(electron_mass_c2) / float(e_kin + electron_mass_c2)) ** 2))
-        expected_electron_t = float(t_emit + distance / (expected_beta * float(units.c_light)))
-        self.assertAlmostEqual(float(t_electron), expected_electron_t, places=12)
 
     def test_partition_transferred_energy_conservation_and_characteristic_lines(self) -> None:
         """
@@ -778,9 +800,12 @@ class TestProcessesSoA(unittest.TestCase):
         phys_buf = PhysicsBuffer(
             material_bank=mat_bank,
             majorant_material_map=np.array([lead.ID, nai.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(2),
             woodcock_function_pointers=np.zeros(2, dtype=CFuncAddress),
             element_csr=csr,
             relaxation_bank=relax_bank,
+            enable_atomic_relaxation=True,
+            photon_production_cut=Float(1.0 * units.keV),
         )
 
         num_particles = 5000
@@ -804,12 +829,7 @@ class TestProcessesSoA(unittest.TestCase):
 
         # 1. Режим с релаксацией в свинце (Z=82): K-край = 88.005 кэВ < 140 кэВ
         inter_buf = InteractionBuffer.allocate(num_particles)
-        act_buf = SecondaryActivationBuffer.allocate(
-            capacity=2 * num_particles,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(np.inf),
-        )
+        act_buf = SecondaryActivationBuffer.allocate(capacity=4 * num_particles)
         rng = np.random.default_rng(202603)
         rng_ctx = RNGContext.from_numpy_rng(rng)
 
@@ -825,18 +845,14 @@ class TestProcessesSoA(unittest.TestCase):
 
         self.assertEqual(inter_buf.cursor_value, num_particles)
         sec_count = act_buf.cursor_value
-        # Для свинца при 140 кэВ доля K-ионизации ~80%, выход флуоресценции omega_K ~ 0.96 -> ожидаем > 3500 фотонов
+        self.assertLessEqual(sec_count, act_buf.capacity)
+        # Для свинца при 140 кэВ доля K-ионизации ~80%, выход флуоресценции omega_K ~ 0.96 + каскадные L-фотоны
         self.assertGreater(sec_count, 3500)
-        self.assertLess(sec_count, num_particles)
 
         sec_energies = act_buf.energy[:sec_count]
         sec_species = act_buf.species[:sec_count]
-        sec_z = act_buf.target_z[:sec_count]
-        sec_shells = act_buf.shell_idx[:sec_count]
 
         self.assertTrue(np.all(sec_species == int(ParticleSpecies.PHOTON)))
-        self.assertTrue(np.all(sec_z == 82))
-        self.assertTrue(np.all(sec_shells >= 0))
         self.assertTrue(np.all(sec_energies >= Float(1.0 * units.keV)))
 
         # Строгий закон сохранения энергии: N * 140 кэВ == sum(local_deposit) + sum(sec_energies)
@@ -849,53 +865,46 @@ class TestProcessesSoA(unittest.TestCase):
             places=9,
         )
 
-        # Проверяем, что рождаются характеристические K-альфа линии свинца (~72.8 и ~75.0 кэВ)
+        # Проверяем, что рождаются как характеристические K-альфа линии (~72.8 и ~75.0 кэВ),
+        # так и каскадные L-линии свинца (9-16 кэВ)
         k_alpha_mask = (sec_energies > Float(72.0 * units.keV)) & (sec_energies < Float(76.0 * units.keV))
+        l_series_mask = (sec_energies > Float(9.0 * units.keV)) & (sec_energies < Float(16.0 * units.keV))
         self.assertGreater(int(np.sum(k_alpha_mask)), 2000)
+        self.assertGreater(int(np.sum(l_series_mask)), 300)
 
-        # 2. Режим с конечным порогом электронов (electron_production_cut = 10 кэВ) для фотоэффекта и Комптона
+        # 2. Режим с отключенной атомной релаксацией: 0 записей в буфер и 0 обращений к ГСЧ
         bank.state.energy[:] = initial_energy
         inter_buf.reset_cursor()
-        act_buf_e = SecondaryActivationBuffer.allocate(
-            capacity=2 * num_particles,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(10.0 * units.keV),
-        )
+        act_buf_off = SecondaryActivationBuffer.allocate(capacity=num_particles)
+        phys_buf_off = phys_buf._replace(enable_atomic_relaxation=False)
+        rng_off_check = np.random.default_rng(77777)
+        ctx_off_check = RNGContext.from_numpy_rng(rng_off_check)
+        state_before_off = rng_off_check.bit_generator.state
         processes[0].apply(
             bank,
             target_indices,
             inter_buf,
-            phys_buf,
+            phys_buf_off,
             lead_mat_ids,
-            rng_ctx,
-            activation_buffer=act_buf_e,
+            ctx_off_check,
+            activation_buffer=act_buf_off,
         )
-        sec_e_count = act_buf_e.cursor_value
-        # Теперь на каждый K-фотоэффект рождается фотоэлектрон (~52 кэВ) И флуоресцентный фотон/Оже-электрон
-        self.assertGreater(sec_e_count, num_particles)
-        self.assertTrue(np.any(act_buf_e.species[:sec_e_count] == int(ParticleSpecies.ELECTRON)))
-        self.assertTrue(np.any(act_buf_e.species[:sec_e_count] == int(ParticleSpecies.PHOTON)))
-        self.assertAlmostEqual(
-            total_initial,
-            float(np.sum(inter_buf.energy_deposit[:num_particles]))
-            + float(np.sum(act_buf_e.energy[:sec_e_count])),
-            places=9,
+        self.assertEqual(act_buf_off.cursor_value, 0)
+        self.assertEqual(rng_off_check.bit_generator.state, state_before_off)
+        np.testing.assert_allclose(
+            inter_buf.energy_deposit[:num_particles],
+            np.full(num_particles, initial_energy, dtype=Float),
+            rtol=0.0,
+            atol=1e-12,
         )
 
-        # 3. Комптоновское рассеяние: проверка сохранения target_z, исходного parent_direction (до рассеяния)
-        #    и баланса энергии
+        # 3. Комптоновское рассеяние: локальное поглощение электрона отдачи и строгий баланс энергии
         bank.state.energy[:] = initial_energy
         bank.state.direction.x[:] = 0.0
         bank.state.direction.y[:] = 0.0
         bank.state.direction.z[:] = 1.0
         inter_buf.reset_cursor()
-        act_buf_compton = SecondaryActivationBuffer.allocate(
-            capacity=num_particles,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(5.0 * units.keV),
-        )
+        act_buf_compton = SecondaryActivationBuffer.allocate(capacity=num_particles)
         processes[1].apply(
             bank,
             target_indices,
@@ -905,32 +914,20 @@ class TestProcessesSoA(unittest.TestCase):
             rng_ctx,
             activation_buffer=act_buf_compton,
         )
-        compton_sec_count = act_buf_compton.cursor_value
-        self.assertGreater(compton_sec_count, 1000)
-        self.assertTrue(np.all(act_buf_compton.species[:compton_sec_count] == int(ParticleSpecies.ELECTRON)))
-        self.assertTrue(np.all(act_buf_compton.target_z[:compton_sec_count] == 82))
-        self.assertTrue(np.all(act_buf_compton.direction.x[:compton_sec_count] == 0.0))
-        self.assertTrue(np.all(act_buf_compton.direction.y[:compton_sec_count] == 0.0))
-        self.assertTrue(np.all(act_buf_compton.direction.z[:compton_sec_count] == 1.0))
+        self.assertEqual(act_buf_compton.cursor_value, 0)
         self.assertAlmostEqual(
             total_initial,
             float(np.sum(bank.state.energy[:num_particles]))
-            + float(np.sum(inter_buf.energy_deposit[:num_particles]))
-            + float(np.sum(act_buf_compton.energy[:compton_sec_count])),
+            + float(np.sum(inter_buf.energy_deposit[:num_particles])),
             places=9,
         )
 
-        # 4. Переполнение SecondaryActivationBuffer: не поместившиеся вторичные частицы обязаны
-        #    остаться в local_deposit без потери энергии
+        # 4. Переполнение SecondaryActivationBuffer: не поместившиеся вторичные фотоны обязаны
+        #    остаться в local_deposit без потери энергии, а курсор фиксирует точное превышение (> capacity)
         bank.state.energy[:] = initial_energy
         inter_buf.reset_cursor()
         tiny_capacity = 10
-        act_buf_tiny = SecondaryActivationBuffer.allocate(
-            capacity=tiny_capacity,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(10.0 * units.keV),
-        )
+        act_buf_tiny = SecondaryActivationBuffer.allocate(capacity=tiny_capacity)
         processes[0].apply(
             bank,
             target_indices,
@@ -940,7 +937,7 @@ class TestProcessesSoA(unittest.TestCase):
             rng_ctx,
             activation_buffer=act_buf_tiny,
         )
-        self.assertEqual(act_buf_tiny.cursor_value, tiny_capacity)
+        self.assertGreater(act_buf_tiny.cursor_value, tiny_capacity)
         self.assertAlmostEqual(
             total_initial,
             float(np.sum(inter_buf.energy_deposit[:num_particles]))
@@ -949,14 +946,8 @@ class TestProcessesSoA(unittest.TestCase):
         )
 
         # 5. Прямой вызов специализированных ядер partition_photoelectric_energy_kernel и partition_compton_energy_kernel
-        act_buf_direct = SecondaryActivationBuffer.allocate(
-            capacity=4,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(5.0 * units.keV),
-        )
+        act_buf_direct = SecondaryActivationBuffer.allocate(capacity=16)
         dep_pe = partition_photoelectric_energy_kernel(
-            ProcessID(1),
             bank.state,
             Index(0),
             ID(100),
@@ -964,12 +955,12 @@ class TestProcessesSoA(unittest.TestCase):
             initial_energy,
             Charge(82),
             Time(5.0 * units.ns),
-            relax_bank,
+            phys_buf,
             act_buf_direct,
             rng_ctx,
         )
         pe_sec_count = act_buf_direct.cursor_value
-        self.assertGreaterEqual(pe_sec_count, 1)
+        self.assertGreaterEqual(pe_sec_count, 0)
         self.assertAlmostEqual(
             float(initial_energy),
             float(dep_pe) + float(np.sum(act_buf_direct.energy[:pe_sec_count])),
@@ -977,19 +968,9 @@ class TestProcessesSoA(unittest.TestCase):
         )
 
         compton_delta = Float(25.0 * units.keV)
-        dep_comp = partition_compton_energy_kernel(
-            ProcessID(3),
-            bank.state,
-            Index(0),
-            ID(100),
-            compton_delta,
-            Charge(82),
-            Time(5.0 * units.ns),
-            act_buf_direct,
-        )
-        self.assertEqual(float(dep_comp), 0.0)
-        self.assertEqual(act_buf_direct.cursor_value, pe_sec_count + 1)
-        self.assertAlmostEqual(float(act_buf_direct.energy[pe_sec_count]), float(compton_delta), places=12)
+        dep_comp = partition_compton_energy_kernel(compton_delta)
+        self.assertAlmostEqual(float(dep_comp), float(compton_delta), places=12)
+        self.assertEqual(act_buf_direct.cursor_value, pe_sec_count)
 
     def test_three_production_cut_regimes_per_event_energy_balance_and_genealogy(self) -> None:
         """
@@ -1019,9 +1000,12 @@ class TestProcessesSoA(unittest.TestCase):
         phys_buf = PhysicsBuffer(
             material_bank=mat_bank,
             majorant_material_map=np.array([nai.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(1),
             woodcock_function_pointers=np.zeros(1, dtype=CFuncAddress),
             element_csr=csr,
             relaxation_bank=relax_bank,
+            enable_atomic_relaxation=True,
+            photon_production_cut=Float(np.inf),
         )
 
         num_events = 2000
@@ -1051,12 +1035,7 @@ class TestProcessesSoA(unittest.TestCase):
         # Режим 1: Полное локальное поглощение (пороги +inf)
         bank_mode1 = _prepare_bank()
         inter_mode1 = InteractionBuffer.allocate(num_events)
-        act_mode1 = SecondaryActivationBuffer.allocate(
-            capacity=2 * num_events,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(np.inf),
-            electron_production_cut=Float(np.inf),
-        )
+        act_mode1 = SecondaryActivationBuffer.allocate(capacity=4 * num_events)
         rng_mode1 = np.random.default_rng(2026401)
         ctx_mode1 = RNGContext.from_numpy_rng(rng_mode1)
         processes[0].apply(
@@ -1079,11 +1058,10 @@ class TestProcessesSoA(unittest.TestCase):
         # Режим 2: Столкновительная Керма с фотонной релаксацией (E_cut_gamma = 1 кэВ, E_cut_e = +inf)
         bank_mode2 = _prepare_bank()
         inter_mode2 = InteractionBuffer.allocate(num_events)
-        act_mode2 = SecondaryActivationBuffer.allocate(
-            capacity=2 * num_events,
+        act_mode2 = SecondaryActivationBuffer.allocate(capacity=4 * num_events)
+        phys_buf_mode2 = phys_buf._replace(
             enable_atomic_relaxation=True,
             photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(np.inf),
         )
         rng_mode2 = np.random.default_rng(2026402)
         ctx_mode2 = RNGContext.from_numpy_rng(rng_mode2)
@@ -1091,19 +1069,21 @@ class TestProcessesSoA(unittest.TestCase):
             bank_mode2,
             target_indices,
             inter_mode2,
-            phys_buf,
+            phys_buf_mode2,
             nai_mat_ids,
             ctx_mode2,
             activation_buffer=act_mode2,
         )
         sec_count_mode2 = act_mode2.cursor_value
+        self.assertLessEqual(sec_count_mode2, act_mode2.capacity)
         self.assertGreater(sec_count_mode2, 1200)
         self.assertTrue(np.all(act_mode2.species[:sec_count_mode2] == int(ParticleSpecies.PHOTON)))
 
+        sec_parents_mode2 = np.copy(act_mode2.parent_ID[:sec_count_mode2])
         sec_sum_by_event_mode2 = np.zeros(num_events, dtype=Float)
         np.add.at(
             sec_sum_by_event_mode2,
-            act_mode2.parent_ID[:sec_count_mode2] - 500,
+            sec_parents_mode2 - 500,
             act_mode2.energy[:sec_count_mode2],
         )
         np.testing.assert_allclose(
@@ -1113,73 +1093,27 @@ class TestProcessesSoA(unittest.TestCase):
             atol=1e-12,
         )
 
-        # Режим 3: Связанный гамма-электронный режим с фотоэлектронами, рентгеном и Оже-электронами
-        bank_mode3 = _prepare_bank()
-        inter_mode3 = InteractionBuffer.allocate(num_events)
-        act_mode3 = SecondaryActivationBuffer.allocate(
-            capacity=2 * num_events,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(1.0 * units.keV),
-        )
-        rng_mode3 = np.random.default_rng(2026403)
-        ctx_mode3 = RNGContext.from_numpy_rng(rng_mode3)
-        processes[0].apply(
-            bank_mode3,
-            target_indices,
-            inter_mode3,
-            phys_buf,
-            nai_mat_ids,
-            ctx_mode3,
-            activation_buffer=act_mode3,
-        )
-        sec_count_mode3 = act_mode3.cursor_value
-        self.assertGreater(sec_count_mode3, int(1.8 * num_events))
-
-        sec_species_mode3 = act_mode3.species[:sec_count_mode3]
-        sec_shells_mode3 = act_mode3.shell_idx[:sec_count_mode3]
-        sec_parents_mode3 = act_mode3.parent_ID[:sec_count_mode3]
-        sec_energies_mode3 = act_mode3.energy[:sec_count_mode3]
-
-        # Проверяем наличие всех трёх физических типов вторичных частиц при фотоэффекте:
-        # 1) фотоэлектроны (ELECTRON, shell_idx == -1)
-        # 2) характеристические фотоны (PHOTON, shell_idx >= 0)
-        # 3) электроны Оже (ELECTRON, shell_idx >= 0)
-        pe_mask = (sec_species_mode3 == int(ParticleSpecies.ELECTRON)) & (sec_shells_mode3 == -1)
-        fluor_mask = (sec_species_mode3 == int(ParticleSpecies.PHOTON)) & (sec_shells_mode3 >= 0)
-        auger_mask = (sec_species_mode3 == int(ParticleSpecies.ELECTRON)) & (sec_shells_mode3 >= 0)
-        self.assertEqual(int(np.sum(pe_mask)), num_events)
-        self.assertGreater(int(np.sum(fluor_mask)), 1200)
-        self.assertGreater(int(np.sum(auger_mask)), 150)
-
-        sec_sum_by_event_mode3 = np.zeros(num_events, dtype=Float)
-        np.add.at(sec_sum_by_event_mode3, sec_parents_mode3 - 500, sec_energies_mode3)
-        np.testing.assert_allclose(
-            inter_mode3.energy_deposit[:num_events] + sec_sum_by_event_mode3,
-            np.full(num_events, initial_energy, dtype=Float),
-            rtol=0.0,
-            atol=1e-12,
-        )
-
-        # Выгружаем все вторичные активации Режима 3 через inject_secondary_sources_kernel в ParticleBank
-        sec_bank = ParticleBank.allocate(sec_count_mode3)
+        # Выгружаем все вторичные фотоны Режима 2 через inject_secondary_sources_kernel (LIFO) в ParticleBank
+        sec_bank = ParticleBank.allocate(sec_count_mode2)
         sec_bank.count_array[0] = Index(500 + num_events)
         inj_sec, _ = inject_secondary_sources_kernel(
             sec_bank,
-            act_mode3,
-            relax_bank,
+            act_mode2,
             Float(np.inf),
-            ctx_mode3,
+            ctx_mode2,
         )
-        self.assertEqual(int(inj_sec), sec_count_mode3)
-        self.assertEqual(act_mode3.cursor_value, 0)
+        self.assertEqual(int(inj_sec), sec_count_mode2)
+        self.assertEqual(act_mode2.cursor_value, 0)
         np.testing.assert_array_equal(
-            sec_bank.initial_state.ID[:sec_count_mode3],
-            np.arange(500 + num_events, 500 + num_events + sec_count_mode3, dtype=ID),
+            sec_bank.initial_state.ID[:sec_count_mode2],
+            np.arange(500 + num_events, 500 + num_events + sec_count_mode2, dtype=ID),
         )
-        np.testing.assert_array_equal(sec_bank.initial_state.parent_ID[:sec_count_mode3], sec_parents_mode3)
-        self.assertTrue(np.all((sec_bank.initial_state.parent_ID[:sec_count_mode3] >= 500) & (
-            sec_bank.initial_state.parent_ID[:sec_count_mode3] < 500 + num_events
+        np.testing.assert_array_equal(
+            sec_bank.initial_state.parent_ID[:sec_count_mode2],
+            sec_parents_mode2[::-1],
+        )
+        self.assertTrue(np.all((sec_bank.initial_state.parent_ID[:sec_count_mode2] >= 500) & (
+            sec_bank.initial_state.parent_ID[:sec_count_mode2] < 500 + num_events
         )))
 
     def test_lead_characteristic_xray_above_and_below_k_edge(self) -> None:
@@ -1312,6 +1246,274 @@ class TestProcessesSoA(unittest.TestCase):
 
         self.assertTrue(np.all(np.isfinite(sampled_from_temp)))
         np.testing.assert_array_equal(sampled_from_temp, sampled_from_held)
+
+    def test_atomic_relaxation_dfs_cascade_and_cut(self) -> None:
+        """
+        Целевой тест полного DFS-каскада атомной релаксации для Pb (Z=82) и I (Z=53):
+        1. По-событийный баланс энергии E_0 == E_dep + sum(E_sec) с точностью до машинного эпсилона (atol=1e-14).
+        2. Причинное упорядочение времен эмиссии t(L/M) >= t(K) >= t_act внутри каскадов от одной K-вакансии.
+        3. Порог photon_production_cut = 20 кэВ отсекает вторичные L/M-фотоны в локальный депозит,
+           сохраняя характеристические K-линии.
+        """
+        compiler = PhysicsCompiler()
+        processes = [
+            PhotoelectricEffect(attenuation_database=attenuation_database),
+            ComptonScattering(attenuation_database=attenuation_database),
+            CoherentScattering(attenuation_database=attenuation_database),
+        ]
+        lead: Material = material_database["Pb"]
+        nai: Material = material_database["Sodium Iodide"]
+        mat_bank = compiler._build_material_bank([lead, nai], processes)
+        csr = compiler._build_element_csr([lead, nai], processes, mat_bank)
+        relax_bank = compiler._build_atomic_relaxation_bank(
+            processes,
+            unique_atomic_numbers=csr.element_Z.tolist(),
+        )
+        phys_buf_low_cut = PhysicsBuffer(
+            material_bank=mat_bank,
+            majorant_material_map=np.array([lead.ID, nai.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(2),
+            woodcock_function_pointers=np.zeros(2, dtype=CFuncAddress),
+            element_csr=csr,
+            relaxation_bank=relax_bank,
+            enable_atomic_relaxation=True,
+            photon_production_cut=Float(1.0 * units.keV),
+        )
+        phys_buf_high_cut = phys_buf_low_cut._replace(photon_production_cut=Float(20.0 * units.keV))
+
+        num_events = 2500
+        t_act = Time(2.5 * units.ns)
+        for atomic_z, incident_e, k_min_e, l_max_e in (
+            (82, Float(140.0 * units.keV), Float(70.0 * units.keV), Float(16.5 * units.keV)),
+            (53, Float(50.0 * units.keV), Float(27.0 * units.keV), Float(5.5 * units.keV)),
+        ):
+            bank = ParticleBank.allocate(1)
+            bank.state.position.x[0] = 0.0
+            bank.state.position.y[0] = 0.0
+            bank.state.position.z[0] = 0.0
+            act_low = SecondaryActivationBuffer.allocate(capacity=4 * num_events)
+            rng_ctx_low = RNGContext.from_numpy_rng(np.random.default_rng(202604 + atomic_z))
+
+            @njit(cache=True)
+            def _run_z_cascade_batch(
+                n_ev: int,
+                z_val: Charge,
+                e_inc: Energy,
+                t_val: Time,
+                p_bank: ParticleBank,
+                p_buf: PhysicsBuffer,
+                a_buf: SecondaryActivationBuffer,
+                ctx: RNGContext,
+            ) -> np.ndarray:
+                deps = np.empty(n_ev, dtype=Float)
+                for i in range(n_ev):
+                    deps[i] = partition_photoelectric_energy_kernel(
+                        p_bank.state,
+                        Index(0),
+                        ID(1000 + i),
+                        e_inc,
+                        e_inc,
+                        z_val,
+                        t_val,
+                        p_buf,
+                        a_buf,
+                        ctx,
+                    )
+                return deps
+
+            deps_low = _run_z_cascade_batch(
+                num_events,
+                Charge(atomic_z),
+                Energy(incident_e),
+                t_act,
+                bank,
+                phys_buf_low_cut,
+                act_low,
+                rng_ctx_low,
+            )
+            cnt_low = act_low.cursor_value
+            self.assertLessEqual(cnt_low, act_low.capacity)
+            sec_e = act_low.energy[:cnt_low]
+            sec_p = act_low.parent_ID[:cnt_low]
+            sec_t = act_low.emission_time[:cnt_low]
+
+            self.assertTrue(np.all(sec_t >= float(t_act)))
+            sec_sum_by_parent = np.zeros(num_events, dtype=Float)
+            np.add.at(sec_sum_by_parent, sec_p - 1000, sec_e)
+            np.testing.assert_allclose(
+                deps_low + sec_sum_by_parent,
+                np.full(num_events, incident_e, dtype=Float),
+                rtol=0.0,
+                atol=1e-14,
+            )
+
+            # Проверяем наличие K+L многофотонных каскадов и временную причинность t(L/M) >= t(K)
+            has_k = np.zeros(num_events, dtype=bool)
+            has_l = np.zeros(num_events, dtype=bool)
+            k_time = np.full(num_events, np.nan, dtype=Float)
+            l_after_k_ok = 0
+            for idx_sec in range(cnt_low):
+                ev_idx = int(sec_p[idx_sec]) - 1000
+                e_val = float(sec_e[idx_sec])
+                if e_val >= float(k_min_e):
+                    has_k[ev_idx] = True
+                    k_time[ev_idx] = float(sec_t[idx_sec])
+                elif e_val <= float(l_max_e):
+                    has_l[ev_idx] = True
+            for idx_sec in range(cnt_low):
+                ev_idx = int(sec_p[idx_sec]) - 1000
+                e_val = float(sec_e[idx_sec])
+                if has_k[ev_idx] and e_val <= float(l_max_e):
+                    self.assertGreaterEqual(float(sec_t[idx_sec]), float(k_time[ev_idx]))
+                    l_after_k_ok += 1
+            self.assertGreater(int(np.sum(has_k & has_l)), 100)
+            self.assertGreater(l_after_k_ok, 100)
+
+            # При photon_production_cut = 20 кэВ вся L/M серия отсекается, K-серия сохраняется
+            act_high = SecondaryActivationBuffer.allocate(capacity=4 * num_events)
+            rng_ctx_high = RNGContext.from_numpy_rng(np.random.default_rng(202604 + atomic_z))
+            deps_high = _run_z_cascade_batch(
+                num_events,
+                Charge(atomic_z),
+                Energy(incident_e),
+                t_act,
+                bank,
+                phys_buf_high_cut,
+                act_high,
+                rng_ctx_high,
+            )
+            cnt_high = act_high.cursor_value
+            self.assertLessEqual(cnt_high, act_high.capacity)
+            self.assertGreater(cnt_high, 500)
+            self.assertTrue(np.all(act_high.energy[:cnt_high] >= Float(20.0 * units.keV)))
+            sec_sum_high = np.zeros(num_events, dtype=Float)
+            np.add.at(sec_sum_high, act_high.parent_ID[:cnt_high] - 1000, act_high.energy[:cnt_high])
+            np.testing.assert_allclose(
+                deps_high + sec_sum_high,
+                np.full(num_events, incident_e, dtype=Float),
+                rtol=0.0,
+                atol=1e-14,
+            )
+
+    def test_cascade_monochromatic_lines_and_disabled_activation_buffer(self) -> None:
+        """
+        Регрессионный тест:
+        1. Монохроматичность каскадных K/L/M-линий без нефизического клиппинга энергий переходов
+           для Ag (Z=47) и Pb (Z=82): каждый испущенный вторичный фотон строго равен одной из
+           табличных линий EADL в AtomicRelaxationBank.
+        2. При вызове PhotoelectricEffect.apply(..., activation_buffer=None) с включённой релаксацией
+           глобальный буфер SecondaryActivationBuffer.disabled() имеет нулевой стек, не мутируется,
+           не расходует ГСЧ для одноэлементной среды и оставляет всю энергию в local_deposit.
+        """
+        compiler = PhysicsCompiler()
+        photoelectric = PhotoelectricEffect(attenuation_database=attenuation_database)
+        compton = ComptonScattering(attenuation_database=attenuation_database)
+        coherent = CoherentScattering(attenuation_database=attenuation_database)
+        processes = [photoelectric, compton, coherent]
+
+        silver: Material = material_database["Ag"]
+        lead: Material = material_database["Pb"]
+        materials = [silver, lead]
+        mat_bank = compiler._build_material_bank(materials, processes)
+        csr = compiler._build_element_csr(materials, processes, mat_bank)
+        relax_bank = compiler._build_atomic_relaxation_bank(
+            processes,
+            unique_atomic_numbers=csr.element_Z.tolist(),
+        )
+        phys_buf = PhysicsBuffer(
+            material_bank=mat_bank,
+            majorant_material_map=np.array([silver.ID, lead.ID], dtype=Index),
+            woodcock_majorant_bank=WoodcockMajorantBank.empty(2),
+            woodcock_function_pointers=np.zeros(2, dtype=CFuncAddress),
+            element_csr=csr,
+            relaxation_bank=relax_bank,
+            enable_atomic_relaxation=True,
+            photon_production_cut=Float(0.2 * units.keV),
+        )
+
+        # 1. Проверка точного совпадения всех каскадных фотонов с табличными линиями EADL
+        num_particles = 3000
+        initial_energy = Float(140.5 * units.keV)
+        target_indices = np.arange(num_particles, dtype=Index)
+
+        for mat_obj, atomic_z in ((silver, 47), (lead, 82)):
+            bank = ParticleBank.allocate(num_particles)
+            bank.state.is_active[:] = True
+            bank.state.species[:] = int(ParticleSpecies.PHOTON)
+            bank.state.energy[:] = initial_energy
+            bank.state.direction.z[:] = 1.0
+            bank.initial_state.ID[:] = np.arange(1, num_particles + 1, dtype=ID)
+            bank.initial_state.emission_time[:] = Time(0.0)
+            bank.navigation_state.current_volume[:] = 0
+
+            inter_buf = InteractionBuffer.allocate(num_particles)
+            act_buf = SecondaryActivationBuffer.allocate(capacity=8 * num_particles)
+            mat_ids = np.full(num_particles, mat_obj.ID, dtype=Index)
+            rng_ctx = RNGContext.from_numpy_rng(np.random.default_rng(20261100 + atomic_z))
+
+            photoelectric.apply(
+                bank,
+                target_indices,
+                inter_buf,
+                phys_buf,
+                mat_ids,
+                rng_ctx,
+                activation_buffer=act_buf,
+            )
+            sec_count = act_buf.cursor_value
+            self.assertGreater(sec_count, 1000)
+
+            shell_start = int(relax_bank.shell_offsets[atomic_z])
+            shell_end = int(relax_bank.shell_offsets[atomic_z + 1])
+            line_start = int(relax_bank.line_offsets[shell_start])
+            line_end = int(relax_bank.line_offsets[shell_end])
+            allowed_lines = np.unique(relax_bank.line_energy[line_start:line_end])
+
+            emitted_energies = act_buf.energy[:sec_count]
+            nearest_idx = np.searchsorted(allowed_lines, emitted_energies)
+            left_idx = np.clip(nearest_idx - 1, 0, allowed_lines.size - 1)
+            right_idx = np.clip(nearest_idx, 0, allowed_lines.size - 1)
+            min_line_diff = np.minimum(
+                np.abs(emitted_energies - allowed_lines[left_idx]),
+                np.abs(emitted_energies - allowed_lines[right_idx]),
+            )
+            self.assertEqual(float(np.max(min_line_diff)), 0.0)
+
+        # 2. Проверка неизменяемости SecondaryActivationBuffer.disabled() при activation_buffer=None
+        disabled_buf = SecondaryActivationBuffer.disabled()
+        self.assertEqual(disabled_buf.capacity, 0)
+        self.assertEqual(disabled_buf.cascade_shells.size, 0)
+        self.assertEqual(disabled_buf.cascade_times.size, 0)
+
+        bank_disabled = ParticleBank.allocate(64)
+        bank_disabled.state.is_active[:] = True
+        bank_disabled.state.species[:] = int(ParticleSpecies.PHOTON)
+        bank_disabled.state.energy[:] = initial_energy
+        bank_disabled.state.direction.z[:] = 1.0
+        bank_disabled.initial_state.ID[:] = np.arange(64, dtype=ID)
+        inter_disabled = InteractionBuffer.allocate(64)
+        lead_ids = np.full(64, lead.ID, dtype=Index)
+        rng_disabled = np.random.default_rng(987654)
+        ctx_disabled = RNGContext.from_numpy_rng(rng_disabled)
+        rng_state_before = rng_disabled.bit_generator.state
+
+        photoelectric.apply(
+            bank_disabled,
+            np.arange(64, dtype=Index),
+            inter_disabled,
+            phys_buf,
+            lead_ids,
+            ctx_disabled,
+            activation_buffer=None,
+        )
+        self.assertEqual(disabled_buf.cursor_value, 0)
+        self.assertEqual(rng_disabled.bit_generator.state, rng_state_before)
+        np.testing.assert_allclose(
+            inter_disabled.energy_deposit[:64],
+            np.full(64, initial_energy, dtype=Float),
+            rtol=0.0,
+            atol=1e-15,
+        )
 
 
 if __name__ == "__main__":

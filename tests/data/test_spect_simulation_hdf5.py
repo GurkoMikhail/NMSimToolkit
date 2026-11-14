@@ -52,19 +52,18 @@ class TestSpectSimulationHDF5(unittest.TestCase):
         poses = compute_spect_poses(
             views_or_protocol=16,
             gamma_cameras=4,
-            head_angle_offsets=[0.0, 90.0, 180.0, 270.0],
+            head_angle_offsets=[float(v) for v in np.radians([0.0, 90.0, 180.0, 270.0])],
             start_angle=0.0,
-            end_angle=360.0,
+            end_angle=float(2.0 * np.pi),
         )
         self.assertEqual(len(poses), 4)
         self.assertEqual(len(poses[0]), 4)
 
-        # Первый ракурс (шаг 0): 0, 90, 180, 270 градусов
-        np.testing.assert_allclose(poses[0], [0.0, 90.0, 180.0, 270.0])
+        # Первый ракурс (шаг 0): 0, pi/2, pi, 3*pi/2 рад
+        np.testing.assert_allclose(poses[0], np.radians([0.0, 90.0, 180.0, 270.0]), atol=1e-12)
 
-        # Второй ракурс (шаг 1): базовый угол 90 градусов (при 4 шагах на 360°)
-        # Углы: 90, 180, 270, 0(360)
-        np.testing.assert_allclose(poses[1], [90.0, 180.0, 270.0, 0.0])
+        # Второй ракурс (шаг 1): базовый угол pi/2 (при 4 шагах на 2*pi)
+        np.testing.assert_allclose(poses[1], np.radians([90.0, 180.0, 270.0, 0.0]), atol=1e-12)
 
     def test_viewport_controller_multi_head_preview(self) -> None:
         """

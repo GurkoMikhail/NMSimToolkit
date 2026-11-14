@@ -444,15 +444,21 @@ def run_coupled_transport_loop(
        E_initial == E_deposited + E_escaped + E_cutoff
        и полноту разрядки всех созданных вторичных активаций.
     """
+    if not np.isinf(float(electron_production_cut)) or float(electron_production_cut) < 0.0:
+        raise ValueError(
+            "Транспорт электронов не реализован: electron_production_cut должен быть +inf "
+            f"(получено {electron_production_cut})."
+        )
+    effective_physics_buffer = physics_buffer._replace(
+        enable_atomic_relaxation=bool(enable_atomic_relaxation),
+        photon_production_cut=Float(photon_production_cut),
+    )
+
     activation_buffer = SecondaryActivationBuffer.allocate(
-        capacity=max(2 * batch_size, 1024),
-        enable_atomic_relaxation=enable_atomic_relaxation,
-        photon_production_cut=photon_production_cut,
-        electron_production_cut=electron_production_cut,
+        capacity=max(4 * batch_size, 1024),
     )
     secondary_source = SecondarySource(
         activation_buffer=activation_buffer,
-        relaxation_bank=physics_buffer.relaxation_bank,
         stop_time=Float(np.inf),
     )
 
@@ -495,7 +501,7 @@ def run_coupled_transport_loop(
                 bank=bank,
                 data_buffer=data_buffer,
                 geometry_buffer=geometry_buffer,
-                physics_buffer=physics_buffer,
+                physics_buffer=effective_physics_buffer,
                 rng_ctx=rng_ctx,
                 active_indices=active_indices,
                 activation_buffer=activation_buffer,

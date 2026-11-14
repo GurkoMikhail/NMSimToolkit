@@ -182,7 +182,7 @@ def modeling(
         distribution=activity_distribution,
         activity=Float(200.0 * units.MBq),
         voxel_size=Float(4.0 * units.mm),
-        energy=[[Float(140.511 * units.keV), 0.89]],
+        energy=Float(140.511 * units.keV),
         half_life=Float(6.0067 * units.hour),
     )
     phantom.add_child(source)

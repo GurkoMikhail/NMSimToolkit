@@ -3,9 +3,10 @@
 и обновления состояния геометрической навигации.
 """
 
+import math
+
 from numba import njit
 import numpy as np
-from numpy.typing import NDArray
 
 from core.geometry.navigation_state import NavigationState
 from core.other.typing_definitions import Float, Index
@@ -26,7 +27,8 @@ def _move_particle(state: KinematicState, p_idx: Index, distance: Float) -> None
 @njit(inline='always')
 def _rotate_particle(state: KinematicState, p_idx: Index, theta: Float, phi: Float) -> None:
     """
-    Встраиваемая функция поворота вектора направления одной частицы на сферические углы (theta, phi).
+    Встраиваемая функция поворота вектора направления одной частицы на сферические углы (theta, phi)
+    с принудительной перенормировкой длины для устранения накопления ошибки округления.
     """
     dir_x = state.direction.x[p_idx]
     dir_y = state.direction.y[p_idx]
@@ -46,19 +48,19 @@ def _rotate_particle(state: KinematicState, p_idx: Index, theta: Float, phi: Flo
     abs_z = np.abs(dir_z)
     tmp = cos_theta - proj_b / (1.0 + abs_z)
 
-    state.direction.x[p_idx] = dir_x * tmp + delta1
-    state.direction.y[p_idx] = dir_y * tmp + delta2
-    state.direction.z[p_idx] = dir_z * cos_theta - delta * proj_b
+    new_dx = dir_x * tmp + delta1
+    new_dy = dir_y * tmp + delta2
+    new_dz = dir_z * cos_theta - delta * proj_b
+    norm_sq = new_dx * new_dx + new_dy * new_dy + new_dz * new_dz
+    if norm_sq > 0.0:
+        inv_norm = 1.0 / math.sqrt(norm_sq)
+        new_dx *= inv_norm
+        new_dy *= inv_norm
+        new_dz *= inv_norm
 
-
-@njit(cache=True)
-def move_kernel(state: KinematicState, target_indices: NDArray[np.int64], distances: NDArray[Float]) -> None:
-    """
-    Пакетное ядро перемещения выбранных активных частиц на заданные расстояния на месте.
-    """
-    for j in range(len(target_indices)):
-        i = target_indices[j]
-        _move_particle(state, i, distances[j])
+    state.direction.x[p_idx] = new_dx
+    state.direction.y[p_idx] = new_dy
+    state.direction.z[p_idx] = new_dz
 
 
 @njit(inline='always')
@@ -70,66 +72,9 @@ def _invalidate_navigation_state(nav_state: NavigationState, p_idx: Index) -> No
     nav_state.boundary_distance[p_idx] = 0.0
 
 
-@njit(cache=True)
-def update_navigation_state_inject_kernel(
-    nav_state: NavigationState,
-    target_indices: NDArray[Index],
-) -> None:
-    """Инвалидирует состояние навигации для вновь инжектированных частиц."""
-    for i in range(target_indices.shape[0]):
-        p_idx = target_indices[i]
-        _invalidate_navigation_state(nav_state, p_idx)
-
-
-@njit(cache=True)
-def update_navigation_state_rotate_kernel(
-    nav_state: NavigationState,
-    target_indices: NDArray[Index],
-) -> None:
-    """Сбрасывает расстояние до границы для частиц, изменивших направление движения."""
-    for i in range(target_indices.shape[0]):
-        p_idx = target_indices[i]
-        nav_state.boundary_distance[p_idx] = 0.0
-
-
-@njit(cache=True)
-def update_navigation_state_move_kernel(
-    nav_state: NavigationState,
-    target_indices: NDArray[Index],
-    distances: NDArray[Float],
-) -> None:
-    """Обновляет остаточное расстояние до границы после перемещения и инвалидирует при пересечении."""
-    for i in range(target_indices.shape[0]):
-        p_idx = target_indices[i]
-        nav_state.boundary_distance[p_idx] -= distances[i]
-
-        if nav_state.boundary_distance[p_idx] <= 0.0:
-            _invalidate_navigation_state(nav_state, p_idx)
-
-
-@njit(cache=True)
-def rotate_kernel(
-    state: KinematicState,
-    target_indices: NDArray[np.int64],
-    thetas: NDArray[Float],
-    phis: NDArray[Float],
-) -> None:
-    """
-    Пакетное ядро поворота векторов направления выбранных активных частиц на углы (thetas, phis).
-    """
-    for j in range(len(target_indices)):
-        i = target_indices[j]
-        _rotate_particle(state, i, thetas[j], phis[j])
-
-
 __all__ = [
     "_move_particle",
     "_rotate_particle",
-    "move_kernel",
     "_invalidate_navigation_state",
-    "update_navigation_state_inject_kernel",
-    "update_navigation_state_rotate_kernel",
-    "update_navigation_state_move_kernel",
-    "rotate_kernel",
 ]
 

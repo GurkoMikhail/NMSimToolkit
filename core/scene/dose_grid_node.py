@@ -126,11 +126,11 @@ class DoseGridNode(CompositeNode):
         )
 
     @property
-    def memory_mb(self) -> float:
-        """Оценка расхода оперативной памяти для сетки с учетом выбранного типа данных (dtype) в МБ."""
+    def memory_footprint(self) -> int:
+        """Расход оперативной памяти для сетки с учетом выбранного типа данных (dtype) в байтах."""
         n_elements = int(np.prod(self.grid_shape))
         itemsize = int(np.dtype(self._dtype).itemsize)
-        return float(n_elements * itemsize / (1024 * 1024))
+        return int(n_elements * itemsize)
 
 
 __all__ = ["DoseGridNode", "VALID_DOSE_DTYPES"]

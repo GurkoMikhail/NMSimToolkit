@@ -77,5 +77,32 @@ class TestNonuniqueArray(unittest.TestCase):
         self.assertEqual(restored[0, 0], 'a')
         self.assertEqual(restored[1, 1], 'b')
 
+    def test_unhashable_items_lbyl(self):
+        arr = NonuniqueArray((4,))
+        item_list = [1, 2]
+        item_nested_tuple = (1, [2])
+        arr[0] = item_list
+        arr[1] = item_nested_tuple
+        arr[2] = [1, 2]
+        arr[3] = 'ok'
+
+        self.assertIn(item_list, arr)
+        self.assertIn(item_nested_tuple, arr)
+        self.assertNotIn([9, 9], arr)
+
+        self.assertTrue(np.array_equal(arr.matching([1, 2]), [True, False, True, False]))
+        self.assertTrue(np.array_equal(arr.matching((1, [2])), [False, True, False, False]))
+
+        restored = arr.restore()
+        self.assertEqual(restored[0], [1, 2])
+        self.assertEqual(restored[1], (1, [2]))
+        self.assertEqual(restored[3], 'ok')
+
+        arr2 = NonuniqueArray((2,))
+        arr2.element_list = [[1, 2], (1, [2]), 'ok']
+        self.assertIn([1, 2], arr2)
+        self.assertIn((1, [2]), arr2)
+        self.assertIn('ok', arr2)
+
 if __name__ == '__main__':
     unittest.main()

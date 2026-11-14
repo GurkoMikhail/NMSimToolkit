@@ -82,10 +82,6 @@ class WoodcockParametricVolume(WoodcockVolume):
         """
         return super().material_list
 
-    def _parametric_function(self, position: Vector3D) -> Tuple[Union[NDArray[np.bool_], list[Any]], Any]:
-        """Векторизованная параметрическая функция определения материала по координатам."""
-        return [], None
-
 
 __all__ = [
     "WoodcockVolume",

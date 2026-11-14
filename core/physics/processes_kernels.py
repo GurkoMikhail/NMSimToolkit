@@ -18,6 +18,7 @@ from core.other.typing_definitions import (
     Float,
     ID,
     Index,
+    Length,
     ParticleSpecies,
     ProcessID,
     ProcessType,
@@ -31,7 +32,6 @@ from core.physics.g4coherent import _generate_coherent_theta_scalar
 from core.physics.g4compton import (
     _calculate_compton_energy_deposit_scalar,
     _generate_compton_theta_scalar,
-    electron_mass_c2,
 )
 from core.physics.interaction_buffers import (
     InteractionBuffer,
@@ -141,30 +141,15 @@ def _sample_Z_scalar(
 @njit(cache=True, inline='always')
 def _compute_activation_time(
     emission_time: Time,
-    distance_traveled: Float,
-    kinetic_energy: Energy,
-    species: Species,
+    distance_traveled: Length,
 ) -> Time:
     """
-    Вычисляет мировое время точки активации на основе времени вылета и пройденного пути:
-    t_act = t_emit + l / v(E, m_0).
+    Вычисляет мировое время точки активации фотона:
+    t_act = t_emit + l / c_light.
     """
     if distance_traveled <= 0.0:
         return emission_time
-
-    if species == ParticleSpecies.PHOTON:
-        velocity = Float(c_light)
-    else:
-        if kinetic_energy <= 0.0:
-            return emission_time
-        total_energy = kinetic_energy + electron_mass_c2
-        gamma_inv = electron_mass_c2 / total_energy
-        beta_sq = max(0.0, 1.0 - gamma_inv * gamma_inv)
-        velocity = Float(math.sqrt(beta_sq) * c_light)
-
-    if velocity <= 0.0:
-        return emission_time
-    return Time(emission_time + distance_traveled / velocity)
+    return Time(emission_time + distance_traveled / c_light)
 
 
 @njit(cache=True, inline='always')
@@ -172,36 +157,33 @@ def _push_to_activation_buffer(
     act_buffer: SecondaryActivationBuffer,
     state: KinematicState,
     p_idx: Index,
-    activation_time: Time,
+    emission_time: Time,
+    dir_x: Float,
+    dir_y: Float,
+    dir_z: Float,
     energy: Energy,
     parent_id: ID,
     species: Species,
-    target_z: Charge,
-    shell_idx: Index,
-    process_id: ProcessID,
 ) -> bool:
-    """Записывает точку активации вторичной частицы в предвыделенный SecondaryActivationBuffer."""
+    """Записывает вторичную частицу в предвыделенный SecondaryActivationBuffer."""
     if act_buffer.capacity <= 0:
         return False
 
     idx = act_buffer.cursor[0]
+    act_buffer.cursor[0] = idx + 1
     if idx >= act_buffer.capacity:
         return False
-    act_buffer.cursor[0] = idx + 1
 
     act_buffer.position.x[idx] = state.position.x[p_idx]
     act_buffer.position.y[idx] = state.position.y[p_idx]
     act_buffer.position.z[idx] = state.position.z[p_idx]
-    act_buffer.direction.x[idx] = state.direction.x[p_idx]
-    act_buffer.direction.y[idx] = state.direction.y[p_idx]
-    act_buffer.direction.z[idx] = state.direction.z[p_idx]
-    act_buffer.activation_time[idx] = activation_time
+    act_buffer.direction.x[idx] = dir_x
+    act_buffer.direction.y[idx] = dir_y
+    act_buffer.direction.z[idx] = dir_z
+    act_buffer.emission_time[idx] = emission_time
     act_buffer.energy[idx] = energy
     act_buffer.parent_ID[idx] = parent_id
     act_buffer.species[idx] = species
-    act_buffer.target_z[idx] = target_z
-    act_buffer.shell_idx[idx] = shell_idx
-    act_buffer.process_id[idx] = process_id
     return True
 
 
@@ -214,10 +196,13 @@ def _sample_ionized_subshell_scalar(
 ) -> Index:
     """
     Разыгрывает локальный индекс ионизированной подоболочки shell_idx в момент фотоэффекта
-    по условию энергетической доступности E_parent >= E_bind(Z, s) и кумулятивным весам
-    скачков поглощения jump_cumulative_weight.
-    Возвращает локальный индекс подоболочки [0 .. num_shells - 1] или -1 (внешняя оболочка).
+    через лог-линейную интерполяцию парциальных долей сечений EPDL2017 (subshell_fraction)
+    с проверкой энергетической доступности E_parent >= E_bind(Z, s).
+    Возвращает локальный индекс подоболочки [0 .. num_shells - 1] или -1 (внешняя оболочка < 1 кэВ).
     """
+    if parent_energy <= 0.0:
+        return Index(-1)
+
     z_idx = Index(target_z)
     if (
         z_idx <= 0
@@ -228,123 +213,90 @@ def _sample_ionized_subshell_scalar(
 
     s_start = relaxation_bank.shell_offsets[z_idx]
     s_end = relaxation_bank.shell_offsets[z_idx + 1]
-    if s_end <= s_start:
+    n_s = Index(s_end - s_start)
+    if n_s <= 0:
         return Index(-1)
 
-    num_shells = s_end - s_start
-    open_count = Index(0)
-    for local_s in range(num_shells):
-        if relaxation_bank.binding_energy[s_start + local_s] <= parent_energy:
-            open_count = Index(local_s + 1)
+    g_start = relaxation_bank.elem_grid_offsets[z_idx]
+    g_end = relaxation_bank.elem_grid_offsets[z_idx + 1]
+    n_e = Index(g_end - g_start)
+    if n_e <= 0:
+        return Index(-1)
+
+    p_start = relaxation_bank.elem_prob_offsets[z_idx]
+    if parent_energy <= relaxation_bank.elem_energy_grid[g_start]:
+        row_lo = Index(0)
+        row_hi = Index(0)
+        t_interp = Float(0.0)
+    elif parent_energy >= relaxation_bank.elem_energy_grid[g_start + n_e - 1]:
+        row_lo = Index(n_e - 1)
+        row_hi = Index(n_e - 1)
+        t_interp = Float(0.0)
+    else:
+        lo = Index(0)
+        hi = Index(n_e - 1)
+        while lo < hi:
+            mid = (lo + hi + 1) >> 1
+            if relaxation_bank.elem_energy_grid[g_start + mid] <= parent_energy:
+                lo = mid
+            else:
+                hi = mid - 1
+        row_lo = lo
+        if lo < n_e - 1:
+            row_hi = Index(lo + 1)
+            log_lo = relaxation_bank.elem_log_energy_grid[g_start + row_lo]
+            log_hi = relaxation_bank.elem_log_energy_grid[g_start + row_hi]
+            denom = log_hi - log_lo
+            if denom > 0.0:
+                raw_t = (math.log(parent_energy) - log_lo) / denom
+                if raw_t < 0.0:
+                    t_interp = Float(0.0)
+                elif raw_t > 1.0:
+                    t_interp = Float(1.0)
+                else:
+                    t_interp = Float(raw_t)
+            else:
+                t_interp = Float(0.0)
         else:
-            break
+            row_hi = lo
+            t_interp = Float(0.0)
 
-    if open_count <= 0:
-        return Index(-1)
+    row_lo_off = Index(p_start + row_lo * n_s)
+    row_hi_off = Index(p_start + row_hi * n_s)
 
-    total_weight = relaxation_bank.jump_cumulative_weight[s_start + open_count - 1]
-    if total_weight <= 1.0:
-        return Index(-1)
+    u_shell = rng_ctx.next_double(rng_ctx.state_addr)
+    cum_prob = Float(0.0)
+    one_minus_t = Float(1.0 - t_interp)
 
-    target_weight = Float(rng_ctx.next_double(rng_ctx.state_addr) * total_weight)
-    if target_weight < 1.0:
-        return Index(-1)
+    for local_s in range(n_s):
+        if relaxation_bank.binding_energy[s_start + local_s] <= parent_energy:
+            frac_lo = relaxation_bank.subshell_fraction[row_lo_off + local_s]
+            frac_hi = relaxation_bank.subshell_fraction[row_hi_off + local_s]
+            p_s = Float(one_minus_t * frac_lo + t_interp * frac_hi)
+            if p_s > 0.0:
+                cum_prob = Float(cum_prob + p_s)
+                if u_shell < cum_prob:
+                    return Index(local_s)
 
-    for local_s in range(open_count):
-        if relaxation_bank.jump_cumulative_weight[s_start + local_s] > target_weight:
-            return Index(local_s)
-
-    return Index(open_count - 1)
-
-
-@njit(cache=True, inline='always')
-def _sample_vacancy_relaxation_emission(
-    global_shell: Index,
-    bind_energy: Energy,
-    photon_production_cut: Float,
-    electron_production_cut: Float,
-    relaxation_bank: AtomicRelaxationBank,
-    rng_ctx: RNGContext,
-) -> Tuple[Species, Energy]:
-    """
-    Разыгрывает канал атомной релаксации ионизированной подоболочки global_shell
-    (флуоресцентный фотон с вероятностью omega или Оже-электрон с вероятностью 1 - omega)
-    по таблицам Воза и проверяет пороги рождения вторичных частиц.
-    Возвращает (species, emitted_energy); если переход допороговый или безызлучательный,
-    возвращает энергию 0.0.
-    """
-    omega = relaxation_bank.fluorescence_yield[global_shell]
-    l_start = relaxation_bank.line_offsets[global_shell]
-    l_end = relaxation_bank.line_offsets[global_shell + 1]
-    a_start = relaxation_bank.auger_offsets[global_shell]
-    a_end = relaxation_bank.auger_offsets[global_shell + 1]
-
-    u_relax = rng_ctx.next_double(rng_ctx.state_addr)
-    if u_relax < omega and l_end > l_start:
-        line_table_idx = _sample_alias(
-            relaxation_bank.line_prob,
-            relaxation_bank.line_alias,
-            l_start,
-            Index(l_end - l_start),
-            rng_ctx,
-        )
-        line_e = relaxation_bank.line_energy[line_table_idx]
-        if line_e > 0.0 and line_e >= photon_production_cut:
-            return Species(ParticleSpecies.PHOTON), Energy(line_e)
-    elif a_end > a_start and bind_energy >= electron_production_cut:
-        auger_table_idx = _sample_alias(
-            relaxation_bank.auger_prob,
-            relaxation_bank.auger_alias,
-            a_start,
-            Index(a_end - a_start),
-            rng_ctx,
-        )
-        auger_e = relaxation_bank.auger_energy[auger_table_idx]
-        if auger_e > 0.0 and auger_e >= electron_production_cut:
-            return Species(ParticleSpecies.ELECTRON), Energy(auger_e)
-
-    return Species(ParticleSpecies.PHOTON), Energy(0.0)
+    return Index(-1)
 
 
 @njit(cache=True, inline='always')
 def partition_compton_energy_kernel(
-    process_id_c: ProcessID,
-    state: KinematicState,
-    p_idx: Index,
-    parent_id: ID,
     delta_energy: Energy,
-    target_z: Charge,
-    activation_time: Time,
-    act_buffer: SecondaryActivationBuffer,
 ) -> Energy:
     """
-    Ядро распределения переданной при комптоновском рассеянии энергии delta_energy между
-    локальным энерговыделением и надпороговым электроном отдачи в SecondaryActivationBuffer.
-    Строго соблюдает закон сохранения энергии: delta_energy == local_energy_deposit + E_secondary_tracked.
+    Возвращает локально поглощаемую переданную энергию комптоновского электрона отдачи.
+    Транспорт вторичных электронов не поддерживается: при положительной delta_energy
+    вся энергия отдачи учитывается как локальное энерговыделение.
     """
     if delta_energy <= 0.0:
         return Float(0.0)
-
-    if delta_energy >= act_buffer.electron_production_cut:
-        if _push_to_activation_buffer(
-            act_buffer,
-            state,
-            p_idx,
-            activation_time,
-            delta_energy,
-            parent_id,
-            Species(ParticleSpecies.ELECTRON),
-            target_z,
-            Index(-1),
-            process_id_c,
-        ):
-            return Float(0.0)
     return delta_energy
 
 
 @njit(cache=True, inline='always')
 def partition_photoelectric_energy_kernel(
-    process_id_c: ProcessID,
     state: KinematicState,
     p_idx: Index,
     parent_id: ID,
@@ -352,31 +304,27 @@ def partition_photoelectric_energy_kernel(
     delta_energy: Energy,
     target_z: Charge,
     activation_time: Time,
-    relaxation_bank: AtomicRelaxationBank,
+    physics_buffer: PhysicsBuffer,
     act_buffer: SecondaryActivationBuffer,
     rng_ctx: RNGContext,
 ) -> Energy:
     """
     Ядро распределения поглощенной при фотоэффекте энергии delta_energy между локальным
-    энерговыделением, фотоэлектроном и каналом атомной релаксации ионизированной оболочки
-    (флуоресцентный фотон или Оже-электрон) в SecondaryActivationBuffer.
-    Строго соблюдает закон сохранения энергии: delta_energy == local_energy_deposit + sum(E_secondary_tracked).
+    энерговыделением и полным каскадом атомной релаксации (DFS без аллокаций в куче)
+    с причинно-следственным временем испускания и порогом отсечения photon_production_cut.
+    Фотоэлектрон и Оже-электроны поглощаются локально; строго соблюдается баланс энергии.
     """
     if delta_energy <= 0.0:
         return Float(0.0)
 
-    enable_atomic_relaxation = act_buffer.enable_atomic_relaxation
-    photon_production_cut = act_buffer.photon_production_cut
-    electron_production_cut = act_buffer.electron_production_cut
+    enable_atomic_relaxation = physics_buffer.enable_atomic_relaxation
+    photon_production_cut = physics_buffer.photon_production_cut
 
-    # Быстрый выход (Fast-path) для фотоэффекта без релаксации и ниже порогов отсечки:
-    # 0 обращений к ГСЧ -> 100% побитовая обратная воспроизводимость.
-    if (
-        (not enable_atomic_relaxation or delta_energy < photon_production_cut)
-        and delta_energy < electron_production_cut
-    ):
+    # Быстрый выход: 0 обращений к ГСЧ при отключенной релаксации, нулевом буфере или ниже порога
+    if not enable_atomic_relaxation or delta_energy <= photon_production_cut or act_buffer.capacity <= 0:
         return delta_energy
 
+    relaxation_bank = physics_buffer.relaxation_bank
     local_shell_idx = _sample_ionized_subshell_scalar(
         target_z,
         parent_energy,
@@ -384,67 +332,112 @@ def partition_photoelectric_energy_kernel(
         rng_ctx,
     )
     if local_shell_idx < 0:
-        if delta_energy >= electron_production_cut:
-            if _push_to_activation_buffer(
-                act_buffer,
-                state,
-                p_idx,
-                activation_time,
-                delta_energy,
-                parent_id,
-                Species(ParticleSpecies.ELECTRON),
-                target_z,
-                Index(-1),
-                process_id_c,
-            ):
-                return Float(0.0)
         return delta_energy
 
     s_start = relaxation_bank.shell_offsets[Index(target_z)]
-    global_shell = Index(s_start + local_shell_idx)
-    bind_e = relaxation_bank.binding_energy[global_shell]
-    pe_energy = Float(max(0.0, delta_energy - bind_e))
-    local_deposit = delta_energy
+    init_shell = Index(s_start + local_shell_idx)
+    init_bind = relaxation_bank.binding_energy[init_shell]
+    if init_bind <= photon_production_cut or init_bind <= 0.0:
+        return delta_energy
 
-    if pe_energy > 0.0 and pe_energy >= electron_production_cut:
-        if _push_to_activation_buffer(
-            act_buffer,
-            state,
-            p_idx,
-            activation_time,
-            pe_energy,
-            parent_id,
-            Species(ParticleSpecies.ELECTRON),
-            target_z,
-            Index(-1),
-            process_id_c,
-        ):
-            local_deposit = Float(max(0.0, local_deposit - pe_energy))
+    local_deposit = Energy(delta_energy)
+    cascade_shells = act_buffer.cascade_shells
+    cascade_times = act_buffer.cascade_times
+    cascade_cap = Index(cascade_shells.shape[0])
+    if cascade_cap <= 0:
+        return delta_energy
 
-    if enable_atomic_relaxation and bind_e > 0.0:
-        relax_species, relax_energy = _sample_vacancy_relaxation_emission(
-            global_shell,
-            bind_e,
-            photon_production_cut,
-            electron_production_cut,
-            relaxation_bank,
-            rng_ctx,
-        )
-        if relax_energy > 0.0:
-            if _push_to_activation_buffer(
-                act_buffer,
-                state,
-                p_idx,
-                activation_time,
-                relax_energy,
-                parent_id,
-                relax_species,
-                target_z,
-                local_shell_idx,
-                process_id_c,
-            ):
-                local_deposit = Float(max(0.0, local_deposit - relax_energy))
+    cascade_shells[0] = init_shell
+    cascade_times[0] = activation_time
+    sp = Index(1)
 
+    while sp > 0:
+        sp -= 1
+        v_shell = cascade_shells[sp]
+        t_vac = cascade_times[sp]
+
+        if v_shell < 0 or local_deposit <= photon_production_cut:
+            continue
+        v_bind = relaxation_bank.binding_energy[v_shell]
+        if v_bind <= photon_production_cut or v_bind <= 0.0:
+            continue
+
+        l_start = relaxation_bank.line_offsets[v_shell]
+        l_end = relaxation_bank.line_offsets[v_shell + 1]
+        a_start = relaxation_bank.auger_offsets[v_shell]
+        a_end = relaxation_bank.auger_offsets[v_shell + 1]
+        if l_end <= l_start and a_end <= a_start:
+            continue
+
+        t_decay = t_vac
+        decay_lambda = relaxation_bank.decay_constant[v_shell]
+        if decay_lambda > 0.0:
+            one_minus_u = 1.0 - rng_ctx.next_double(rng_ctx.state_addr)
+            if one_minus_u <= 0.0:
+                one_minus_u = 1e-16
+            t_decay = Time(t_vac - math.log(one_minus_u) / decay_lambda)
+
+        omega = relaxation_bank.fluorescence_yield[v_shell]
+        u_relax = rng_ctx.next_double(rng_ctx.state_addr)
+
+        if u_relax < omega and l_end > l_start:
+            line_idx = _sample_alias(
+                relaxation_bank.line_prob,
+                relaxation_bank.line_alias,
+                l_start,
+                Index(l_end - l_start),
+                rng_ctx,
+            )
+            line_e = relaxation_bank.line_energy[line_idx]
+            emitted_e = Energy(line_e if line_e <= local_deposit else local_deposit)
+
+            if emitted_e > photon_production_cut:
+                pushed = _push_to_activation_buffer(
+                    act_buffer,
+                    state,
+                    p_idx,
+                    t_decay,
+                    Float(0.0),
+                    Float(0.0),
+                    Float(0.0),
+                    emitted_e,
+                    parent_id,
+                    Species(ParticleSpecies.PHOTON),
+                )
+                if not pushed:
+                    break
+                local_deposit = Energy(local_deposit - emitted_e)
+
+            vac1 = relaxation_bank.line_vacancy_shell[line_idx]
+            if vac1 >= 0 and local_deposit > photon_production_cut and sp < cascade_cap:
+                if relaxation_bank.binding_energy[vac1] > photon_production_cut:
+                    cascade_shells[sp] = vac1
+                    cascade_times[sp] = t_decay
+                    sp += 1
+
+        elif a_end > a_start:
+            auger_idx = _sample_alias(
+                relaxation_bank.auger_prob,
+                relaxation_bank.auger_alias,
+                a_start,
+                Index(a_end - a_start),
+                rng_ctx,
+            )
+            vac1 = relaxation_bank.auger_vacancy_shell_1[auger_idx]
+            vac2 = relaxation_bank.auger_vacancy_shell_2[auger_idx]
+            if vac2 >= 0 and sp < cascade_cap:
+                if relaxation_bank.binding_energy[vac2] > photon_production_cut:
+                    cascade_shells[sp] = vac2
+                    cascade_times[sp] = t_decay
+                    sp += 1
+            if vac1 >= 0 and sp < cascade_cap:
+                if relaxation_bank.binding_energy[vac1] > photon_production_cut:
+                    cascade_shells[sp] = vac1
+                    cascade_times[sp] = t_decay
+                    sp += 1
+
+    if local_deposit < 0.0:
+        local_deposit = Energy(0.0)
     return local_deposit
 
 
@@ -468,7 +461,6 @@ def _photoelectric_kernel_impl(
     particle_ids = bank.initial_state.ID
     emission_times = bank.initial_state.emission_time
     volume_ids = bank.navigation_state.current_volume
-    relaxation_bank = physics_buffer.relaxation_bank
 
     for j in range(len(target_indices)):
         p_idx = target_indices[j]
@@ -479,15 +471,13 @@ def _photoelectric_kernel_impl(
 
         delta_energy = energy
         state.energy[p_idx] = 0.0
+        state.is_uncollided[p_idx] = False
 
         act_time = _compute_activation_time(
             emission_times[p_idx],
             state.distance_traveled[p_idx],
-            energy,
-            state.species[p_idx],
         )
         energy_deposit = partition_photoelectric_energy_kernel(
-            process_id_c,
             state,
             p_idx,
             parent_id,
@@ -495,7 +485,7 @@ def _photoelectric_kernel_impl(
             delta_energy,
             atomic_z,
             act_time,
-            relaxation_bank,
+            physics_buffer,
             act_buffer,
             rng_ctx,
         )
@@ -534,8 +524,8 @@ def _compton_kernel_impl(
     """
     state = bank.state
     particle_ids = bank.initial_state.ID
-    emission_times = bank.initial_state.emission_time
-    volume_ids = bank.navigation_state.current_volume
+    nav_state = bank.navigation_state
+    volume_ids = nav_state.current_volume
 
     for j in range(len(target_indices)):
         p_idx = target_indices[j]
@@ -548,25 +538,12 @@ def _compton_kernel_impl(
         phi = _generate_scattering_phi_scalar(rng_ctx)
         delta_energy = _calculate_compton_energy_deposit_scalar(theta, energy)
         state.energy[p_idx] -= delta_energy
+        state.is_uncollided[p_idx] = False
 
-        act_time = _compute_activation_time(
-            emission_times[p_idx],
-            state.distance_traveled[p_idx],
-            energy,
-            state.species[p_idx],
-        )
-        energy_deposit = partition_compton_energy_kernel(
-            process_id_c,
-            state,
-            p_idx,
-            parent_id,
-            delta_energy,
-            atomic_z,
-            act_time,
-            act_buffer,
-        )
+        energy_deposit = partition_compton_energy_kernel(delta_energy)
 
         _rotate_particle(state, p_idx, theta, phi)
+        nav_state.boundary_distance[p_idx] = Float(0.0)
 
         _push_to_interaction_buffer(
             inter_buffer,
@@ -600,7 +577,8 @@ def _coherent_kernel_impl(
     """
     state = bank.state
     particle_ids = bank.initial_state.ID
-    volume_ids = bank.navigation_state.current_volume
+    nav_state = bank.navigation_state
+    volume_ids = nav_state.current_volume
 
     for j in range(len(target_indices)):
         p_idx = target_indices[j]
@@ -612,7 +590,9 @@ def _coherent_kernel_impl(
         theta = _generate_coherent_theta_scalar(energy, atomic_z, rng_ctx)
         phi = _generate_scattering_phi_scalar(rng_ctx)
 
+        state.is_uncollided[p_idx] = False
         _rotate_particle(state, p_idx, theta, phi)
+        nav_state.boundary_distance[p_idx] = Float(0.0)
 
         _push_to_interaction_buffer(
             inter_buffer,
@@ -743,7 +723,6 @@ __all__ = [
     "_push_to_interaction_buffer",
     "_sample_Z_scalar",
     "_sample_ionized_subshell_scalar",
-    "_sample_vacancy_relaxation_emission",
     "partition_compton_energy_kernel",
     "partition_photoelectric_energy_kernel",
     "_photoelectric_kernel_impl",

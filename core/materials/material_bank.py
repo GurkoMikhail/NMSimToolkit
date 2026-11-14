@@ -9,12 +9,6 @@ from numpy.typing import NDArray
 
 from core.other.typing_definitions import Float, Index
 
-MaterialInfoDType = np.dtype([
-    ('density', Float),
-    ('Z', Float),
-    ('A', Float),
-])
-
 MaterialPointerDType = np.dtype([
     ('start_idx', Index),
     ('length', Index),
@@ -29,7 +23,6 @@ class MaterialBank(NamedTuple):
     поиска интервала, скомпилированные для используемых в сцене материалов.
     """
 
-    mat_info_buffer: NDArray[np.void]
     mat_pointers: NDArray[np.void]
     physics_energy_grid: NDArray[Float]
     physics_lac_table: NDArray[Float]
@@ -46,14 +39,10 @@ class MaterialBank(NamedTuple):
         Проверяет целостность типов, согласованность размерностей всех буферов
         и монотонность индекса корзин lookup_bin_start внутри каждого материала.
         """
-        if self.mat_info_buffer.dtype != MaterialInfoDType:
-            raise ValueError("Некорректный тип данных mat_info_buffer.")
         if self.mat_pointers.dtype != MaterialPointerDType:
             raise ValueError("Некорректный тип данных mat_pointers.")
-        if self.mat_info_buffer.ndim != 1 or self.mat_pointers.ndim != 1:
-            raise ValueError("Массивы mat_info_buffer и mat_pointers должны быть одномерными.")
-        if self.mat_info_buffer.shape[0] != self.mat_pointers.shape[0]:
-            raise ValueError("Размеры массивов mat_info_buffer и mat_pointers должны совпадать.")
+        if self.mat_pointers.ndim != 1:
+            raise ValueError("Массив mat_pointers должен быть одномерным.")
 
         if self.physics_energy_grid.ndim != 1 or self.physics_energy_grid.dtype != Float:
             raise ValueError("Массив physics_energy_grid должен быть одномерным массивом типа Float.")
@@ -164,7 +153,6 @@ class MaterialBank(NamedTuple):
 
 
 __all__ = [
-    "MaterialInfoDType",
     "MaterialPointerDType",
     "MaterialBank",
 ]

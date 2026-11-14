@@ -94,18 +94,18 @@
     ],
     "number_albedo": [
       0.411705,
-      0.303305,
-      0.11871
+      0.303185,
+      0.121325
     ],
     "energy_albedo": [
       0.2363408117980111,
-      0.18797527984164994,
-      0.06533237264671939
+      0.1880337387310376,
+      0.0659342152172311
     ],
     "single_scatter_number_albedo_mc": [
       0.11725,
-      0.10841,
-      0.003555
+      0.108945,
+      0.003625
     ],
     "single_scatter_number_albedo_theory": [
       0.11632570816518703,
@@ -114,16 +114,16 @@
     ],
     "single_scatter_albedo_z_scores": [
       1.28925893980741,
-      0.2215164233623367,
-      1.303437931890865
+      0.5475796893829772,
+      1.8423592886425701
     ],
-    "max_single_albedo_z_score": 1.303437931890865,
+    "max_single_albedo_z_score": 1.8423592886425701,
     "fluorescence_escaped_fractions": [
       0.0,
       0.0,
-      0.11495
+      0.1175
     ],
-    "lead_first_order_fluorescence_albedo_theory": 0.09715670539482872,
+    "lead_first_order_fluorescence_albedo_theory": 0.0988381316022088,
     "hierarchy_valid": true,
     "total_albedo_invariants_valid": true,
     "theoretical_backscatter_peak": 0.09065081775045283,
@@ -143,24 +143,24 @@
       },
       {
         "total_initial_energy": 28100.000000000004,
-        "total_deposited_energy": 22789.368829833667,
-        "total_escaped_energy": 5310.631170166328,
+        "total_deposited_energy": 22787.408586760426,
+        "total_escaped_energy": 5312.591413239584,
         "total_cutoff_energy": 0.0,
-        "total_secondary_emitted_count": 5330,
-        "total_activations_recorded": 5330,
+        "total_secondary_emitted_count": 5509,
+        "total_activations_recorded": 5509,
         "absolute_energy_balance_error": 7.275957614183426e-12,
         "relative_energy_balance_error": 2.589308759495881e-16,
         "passed": true
       },
       {
         "total_initial_energy": 28100.000000000004,
-        "total_deposited_energy": 26264.160328627182,
-        "total_escaped_energy": 1835.8396713728148,
+        "total_deposited_energy": 26247.248552395806,
+        "total_escaped_energy": 1852.7514476041943,
         "total_cutoff_energy": 0.0,
-        "total_secondary_emitted_count": 195181,
-        "total_activations_recorded": 195181,
-        "absolute_energy_balance_error": 7.275957614183426e-12,
-        "relative_energy_balance_error": 2.589308759495881e-16,
+        "total_secondary_emitted_count": 274445,
+        "total_activations_recorded": 274445,
+        "absolute_energy_balance_error": 3.637978807091713e-12,
+        "relative_energy_balance_error": 1.2946543797479405e-16,
         "passed": true
       }
     ],
@@ -209,19 +209,19 @@
   },
   "passed": true,
   "provenance": {
-    "git_sha": "436a5ba72ce473fc6636bc9806addb5d7e2e3454",
-    "timestamp_utc": "2026-10-28T19:05:43.742855+00:00",
+    "git_sha": "303914454e3566d6cb4f5d09b2cfc3b697c85b5e",
+    "timestamp_utc": "2026-11-14T14:02:30.813724+00:00",
     "quick_mode": false,
     "python_version": "3.14.3",
     "numpy_version": "2.5.3",
     "numba_version": "0.67.0",
     "data_hashes_sha256": {
       "tables/NIST Materials.h5": "1ac4ec9a9e861177b7733f0c6f46420efe2040b1fcec0720effa1a6432538f98",
-      "tables/NIST XCOM Elements MAC.h5": "400770cdb99e004db0dfc76c2dd9cbf9d3015fe0f424a4bee467c942110a834e",
+      "tables/NIST XCOM Elements MAC.h5": "b8089b7f20fe3fd55458e3ad0a2c224e395d0d497e43e890c2906f18620ae768",
       "core/physics/scat_func_fit_param_array.py": "b9de5d438f0be8a2b3e496f774a84320baf414dc4dc65bc151fb204d83e96047",
       "core/physics/g4coherent_arrays.py": "bef7f2440f9d30bb4eeaff73ffd953019979513f062ee5e8c82944b5b5ab78c0",
       "core/materials/atomic_properties.py": "22f4061cfac56ae0f93b7b242111a957aa38ef326571bcf15b3cd4d09c972600"
     },
-    "elapsed_seconds": 20.7357
+    "elapsed_seconds": 19.208
   }
 }

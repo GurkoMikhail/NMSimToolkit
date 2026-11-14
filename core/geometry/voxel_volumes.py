@@ -35,7 +35,6 @@ class WoodcockVoxelVolume(WoodcockParametricVolume):
 
     _material_distribution: MaterialArray
     _voxel_size_ratio: Vector3D
-    _cached_majorant_material: Optional[Material]
 
     def __init__(
         self,
@@ -43,7 +42,6 @@ class WoodcockVoxelVolume(WoodcockParametricVolume):
         material_distribution: MaterialArray,
         name: Optional[str] = None,
     ) -> None:
-        self._cached_majorant_material = None
         self._material_distribution = material_distribution
         size = np.asarray(material_distribution.shape, dtype=Float) * np.asarray(voxel_size, dtype=Float)
         super().__init__(
@@ -62,7 +60,6 @@ class WoodcockVoxelVolume(WoodcockParametricVolume):
     def material_distribution(self, value: MaterialArray) -> None:
         current_voxel_size = self.voxel_size
         self._material_distribution = value
-        self._cached_majorant_material = None
         self._cfunc = None
         new_size = np.asarray(value.shape, dtype=Float) * current_voxel_size
         self.geometry.size = new_size
@@ -82,15 +79,24 @@ class WoodcockVoxelVolume(WoodcockParametricVolume):
         self._cfunc = None
 
     @property
+    def ambient_material(self) -> Optional[Material]:
+        """Воксельный объем не задает единый фоновый материал для дочерних узлов."""
+        return None
+
+    @property
     def material(self) -> Material:
-        """Мажорантный материал воксельного объема (кэшируется на экземпляре)."""
-        if self._cached_majorant_material is None:
-            self._cached_majorant_material = max(self._material_distribution.material_list)
-        return self._cached_majorant_material
+        """Воксельный объем не имеет единого материала."""
+        raise AttributeError(
+            "Воксельный объем WoodcockVoxelVolume не имеет единого материала; "
+            "используйте material_list или WoodcockMajorantBank."
+        )
 
     @material.setter
     def material(self, value: Material) -> None:
-        pass
+        raise AttributeError(
+            "Назначение единого материала для WoodcockVoxelVolume запрещено; "
+            "обновляйте material_distribution."
+        )
 
     @property
     def material_list(self) -> list[Material]:
@@ -127,14 +133,6 @@ class WoodcockVoxelVolume(WoodcockParametricVolume):
             return Index(mat_dist_1d[flat_idx])
 
         return parametric_func
-
-    def _parametric_function(self, position: Vector3D) -> Tuple[NDArray[np.bool_], Any]:
-        """Векторизованное определение материалов воксельной сетки по массиву локальных координат."""
-        raw_indices = np.floor((position + 0.5 * self.size) / self.voxel_size).astype(Index)
-        max_bounds = np.asarray(self._material_distribution.shape, dtype=Index) - 1
-        indices = np.clip(raw_indices, 0, max_bounds)
-        material = self._material_distribution[indices[:, 0], indices[:, 1], indices[:, 2]]
-        return np.ones(material.shape, dtype=bool), material
 
     def add_child(self, child: SpatialNode) -> None:
         """Запрещает вложение физических объемов внутрь монолитной воксельной сетки."""

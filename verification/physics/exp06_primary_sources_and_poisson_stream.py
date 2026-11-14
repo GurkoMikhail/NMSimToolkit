@@ -1289,7 +1289,8 @@ def _run_batch_and_resume_invariance_audit() -> list[BatchAndResumeInvarianceCas
     src_point = Source.from_point(
         activity=Float(3.0e9 * units.Bq),
         energy=DiscreteSpectrum.from_energies(
-            [(0.1405 * units.MeV, 0.89), (0.3645 * units.MeV, 0.11)]
+            [0.1405 * units.MeV, 0.3645 * units.MeV],
+            [0.89, 0.11],
         ),
         half_life=Float(400.0 * units.ns),
         cell_jitter=(Float(2.0 * units.mm), Float(2.0 * units.mm)),
@@ -1603,7 +1604,6 @@ def _run_batch_and_resume_invariance_audit() -> list[BatchAndResumeInvarianceCas
     sim_checkpoint: dict[str, Any] = {
         "next_particle_id": int(mgr_part1.bank.count_array[0]),
         "rng_state": mgr_part1.rng.bit_generator.state,
-        "secondary_activations": mgr_part1.secondary_source.export_state(),
     }
     prim_exported = mgr_part1.primary_source.export_state()
     if prim_exported is not None:

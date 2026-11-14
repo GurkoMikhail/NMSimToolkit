@@ -36,6 +36,7 @@ from core.transport.simulation_managers import (
 from core.transport.transport_buffer import TransportBuffer
 from core.transport.transport_kernels import (
     _push_first_interacting_to_initial_state_kernel,
+    finalize_step_kernel,
 )
 from settings.database_setting import attenuation_database
 from settings.processes_settings import processes_list
@@ -438,9 +439,9 @@ def run_step_phase_profiler(
                     manager.bank,
                     manager.source_buffer,
                     Float(np.inf),
-                    manager.t_ref,
-                    manager.t_last,
-                    manager.pending_arrival_time,
+                    manager.primary_source.t_ref,
+                    manager.primary_source.t_last,
+                    manager.primary_source.pending_arrival_time,
                     manager.rng_ctx,
                     Index(num_to_inject),
                     Index(0),
@@ -451,9 +452,8 @@ def run_step_phase_profiler(
 
                 src_bank_ns += ts1 - ts0
                 src_bank_pf += max(0, pf_s1 - pf_s0)
-                manager.t_last = Float(new_t_last)
-                manager.pending_arrival_time = Float(new_pending)
-                manager.global_timer = manager.t_last
+                manager.primary_source.t_last = Float(new_t_last)
+                manager.primary_source.pending_arrival_time = Float(new_pending)
                 if int(injected_cnt) > 0:
                     did_inject = True
             step_p2_ns = max(0, (time.perf_counter_ns() - t0) - pf_p2_overhead_ns)
@@ -585,13 +585,21 @@ def run_step_phase_profiler(
                         phys_coherent_calls += 1
                         phys_coherent_events += ev_count
 
-            # --- P9: Инвалидация, сбор вылетевших и обработка выбывших частиц ---
+            # --- P9: Финализация шага, сбор вылетевших и обработка выбывших частиц ---
             pf_p9_post0 = _get_process_page_faults(proc_handle)
             t0 = time.perf_counter_ns()
-            dead_indices = manager._apply_invalidators(active_indices)
-            if dead_indices.size > 0:
-                t_esc0 = time.perf_counter_ns()
-                manager._record_finished_histories(dead_indices)
+            t_esc0 = time.perf_counter_ns()
+            dead_count = int(
+                finalize_step_kernel(
+                    manager.bank,
+                    active_indices,
+                    manager.min_energy,
+                    manager.data_buffer.initial_states,
+                    manager.data_buffer.escaped_particles,
+                    manager.data_buffer.dead_particles,
+                )
+            )
+            if dead_count > 0:
                 p9_escaped_ns += time.perf_counter_ns() - t_esc0
             manager._check_no_overflow()
             manager.step_count += 1

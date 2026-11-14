@@ -163,7 +163,7 @@ class DoseGridInspectorSection(BaseInspectorSection):
             elif prop_name == "dtype":
                 self.combo_dose_grid_dtype.setCurrentText(str(new_val))
                 self._update_dose_grid_metrics()
-            elif prop_name in ("grid_shape", "memory_mb"):
+            elif prop_name in ("grid_shape", "memory_footprint"):
                 self._update_dose_grid_metrics()
             elif prop_name == "is_active":
                 self.chk_dose_grid_active.setChecked(bool(new_val))
@@ -176,10 +176,10 @@ class DoseGridInspectorSection(BaseInspectorSection):
             return
         shape = self._current_vm.grid_shape
         n_voxels = int(shape[0] * shape[1] * shape[2])
-        memory_megabytes = self._current_vm.memory_mb
+        memory_mib = float(self._current_vm.memory_footprint) / (1024.0 * 1024.0)
         dtype_str = self._current_vm.dtype
         self.lbl_dose_grid_shape.setText(f"{shape[0]} × {shape[1]} × {shape[2]} ({n_voxels:,} вокс.)")
-        self.lbl_dose_grid_memory.setText(f"{memory_megabytes:.2f} МБ ({dtype_str})")
+        self.lbl_dose_grid_memory.setText(f"{memory_mib:.2f} МБ ({dtype_str})")
 
     def _on_dose_grid_dtype_changed(self, dtype_text: str) -> None:
         """Обновляет тип данных (float32 / float64) сетки дозы в ViewModel."""

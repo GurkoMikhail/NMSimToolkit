@@ -323,8 +323,8 @@ class SceneViewportController(QObject):
             parent_material_name = "Pb"
             if node_vm.parent_vm is not None and isinstance(node_vm.parent_vm, (VolumeViewModel, CollimatorViewModel)):
                 parent_material_name = node_vm.parent_vm.material_name
-            elif isinstance(node_vm.core_node.parent, Volume):
-                parent_material_name = node_vm.core_node.parent.material.name
+            elif isinstance(node_vm.core_node.parent, Volume) and node_vm.core_node.parent.ambient_material is not None:
+                parent_material_name = node_vm.core_node.parent.ambient_material.name
             elif isinstance(node_vm.core_node.parent, DirectParallelCollimator):
                 parent_material_name = node_vm.core_node.parent.material.name
 
@@ -771,7 +771,7 @@ class SceneViewportController(QObject):
                 self.spect_manipulator.half_thickness = current_target.half_thickness
                 self.spect_manipulator.set_orbit_parameters(
                     camera_radius,
-                    camera_angle,
+                    float(np.degrees(camera_angle)),
                     z=pos_z,
                     render=False,
                     emit_signal=False,
@@ -972,7 +972,7 @@ class SceneViewportController(QObject):
             cam_radius = max(10.0, raw_r)
             self.spect_manipulator.set_orbit_parameters(
                 cam_radius,
-                cam_angle,
+                float(np.degrees(cam_angle)),
                 z=cam_z,
                 render=False,
                 emit_signal=False,
@@ -1004,7 +1004,7 @@ class SceneViewportController(QObject):
         if matrix is None:
             return 0.0
         _, _, _, roll = extract_orbit_parameters(matrix, half_thickness=camera_vm.half_thickness)
-        return roll
+        return float(np.degrees(roll)) % 360.0
 
     def on_spect_manipulator_changed(self, radius: float, angle: float, z_pos: float) -> None:
         """Обработка перемещения ОФЭКТ-манипулятора в 3D-пространстве."""
@@ -1025,7 +1025,7 @@ class SceneViewportController(QObject):
             else:
                 camera_vm.local_matrix = compute_orbit_matrix(
                     radius=radius,
-                    angle=angle,
+                    angle=float(np.radians(angle)),
                     z=z_pos,
                     half_thickness=camera_vm.half_thickness,
                     roll=roll_angle,
@@ -1103,7 +1103,7 @@ class SceneViewportController(QObject):
                 elif len(camera_vms) > 1:
                     head_offset = (360.0 / len(camera_vms)) * camera_index
                 else:
-                    head_offset = local_cam_angle
+                    head_offset = float(np.degrees(local_cam_angle)) % 360.0
 
                 if isinstance(camera_view_model.parent_vm, GantryViewModel):
                     # Камера смонтирована на станине: поворот станины уже обновил global_matrix.
@@ -1117,7 +1117,7 @@ class SceneViewportController(QObject):
                         )
                         camera_view_model.local_matrix = compute_orbit_matrix(
                             radius=radius,
-                            angle=local_mount_angle,
+                            angle=float(np.radians(local_mount_angle)),
                             z=z_pos,
                             half_thickness=camera_view_model.half_thickness,
                             roll=roll_angle,
@@ -1134,7 +1134,7 @@ class SceneViewportController(QObject):
 
                     camera_view_model.local_matrix = compute_orbit_matrix(
                         radius=radius,
-                        angle=head_angle,
+                        angle=float(np.radians(head_angle)),
                         z=z_pos,
                         half_thickness=camera_view_model.half_thickness,
                         roll=roll_angle,
@@ -1149,7 +1149,7 @@ class SceneViewportController(QObject):
                 cam_angle = (
                     selected_camera.parent_vm.gantry_angle
                     if isinstance(selected_camera.parent_vm, GantryViewModel)
-                    else local_angle
+                    else float(np.degrees(local_angle)) % 360.0
                 )
                 self.spect_manipulator.set_orbit_parameters(
                     cam_radius,
@@ -1195,13 +1195,18 @@ class SceneViewportController(QObject):
                 calculated_poses = compute_spect_poses(
                     views_or_protocol=active_procedure.to_config(),
                     gamma_cameras=active_procedure.gamma_cameras,
-                    start_angle=active_procedure.start_angle,
-                    end_angle=active_procedure.end_angle,
-                    head_angle_offsets=active_procedure.head_angles if active_procedure.head_angles else None,
+                    start_angle=float(np.radians(active_procedure.start_angle)),
+                    end_angle=float(np.radians(active_procedure.end_angle)),
+                    head_angle_offsets=(
+                        [float(np.radians(angle_val)) for angle_val in active_procedure.head_angles]
+                        if active_procedure.head_angles
+                        else None
+                    ),
                     endpoint=active_procedure.endpoint,
                 )
                 pose_index = min(view_index, len(calculated_poses) - 1) if calculated_poses else 0
-                angles = calculated_poses[pose_index] if calculated_poses else [0.0] * max(1, len(camera_vms))
+                raw_angles = calculated_poses[pose_index] if calculated_poses else [0.0] * max(1, len(camera_vms))
+                angles = [float(np.degrees(angle_val)) % 360.0 for angle_val in raw_angles]
                 base_angle = float(angles[0]) if angles else 0.0
                 head_offset_0 = float(active_procedure.head_angles[0]) if active_procedure.head_angles else 0.0
                 gantry_rot_angle = (base_angle - head_offset_0) % 360.0
@@ -1225,7 +1230,7 @@ class SceneViewportController(QObject):
                     if isinstance(cam_vm.parent_vm, GantryViewModel):
                         cam_vm.local_matrix = compute_orbit_matrix(
                             radius=radius,
-                            angle=head_offset,
+                            angle=float(np.radians(head_offset)),
                             z=z_pos,
                             half_thickness=cam_vm.half_thickness,
                             roll=roll_angle,
@@ -1234,7 +1239,7 @@ class SceneViewportController(QObject):
                         angle_val = float(angles[camera_index]) if camera_index < len(angles) else (gantry_rot_angle + head_offset) % 360.0
                         cam_vm.local_matrix = compute_orbit_matrix(
                             radius=radius,
-                            angle=angle_val,
+                            angle=float(np.radians(angle_val)),
                             z=z_pos,
                             half_thickness=cam_vm.half_thickness,
                             roll=roll_angle,
@@ -1249,7 +1254,7 @@ class SceneViewportController(QObject):
                     cam_angle = (
                         selected_camera.parent_vm.gantry_angle
                         if isinstance(selected_camera.parent_vm, GantryViewModel)
-                        else local_angle
+                        else float(np.degrees(local_angle)) % 360.0
                     )
                     self.spect_manipulator.set_orbit_parameters(
                         cam_radius,

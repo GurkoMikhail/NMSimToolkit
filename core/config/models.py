@@ -3,6 +3,7 @@
 протоколов сканирования, обработчиков данных и логирования симуляции.
 """
 
+import math
 from typing import Any, List, Literal, Optional, Union, Annotated, Tuple
 from pydantic import BaseModel, Field, model_validator, field_serializer, field_validator
 from core.config.units import (
@@ -283,6 +284,12 @@ class RadiationChannelConfig(BaseModel):
 
     @model_validator(mode='after')
     def validate_branching_ratio(self) -> 'RadiationChannelConfig':
+        if self.species != 'photon':
+            raise ValueError(
+                f"Неподдерживаемый тип частиц канала излучения '{self.species}': "
+                f"транспорт заряженных частиц и частиц кроме фотонов еще не реализован "
+                f"(допускается только 'photon')."
+            )
         if self.branching_ratio <= 0.0:
             raise ValueError(f"Выход канала излучения (branching_ratio={self.branching_ratio}) должен быть строго больше 0")
         return self
@@ -413,6 +420,18 @@ class SimulationManagerConfig(BaseModel):
     photon_production_cut: EnergyConfig = 1.0 * units.keV
     electron_production_cut: EnergyConfig = float("inf")
     seed: Optional[int] = None
+
+    @model_validator(mode='after')
+    def validate_electron_production_cut(self) -> 'SimulationManagerConfig':
+        if isinstance(self.electron_production_cut, (int, float)):
+            cut_val = float(self.electron_production_cut)
+            if math.isnan(cut_val) or cut_val < math.inf:
+                raise ValueError(
+                    f"Конечный порог рождения электронов (electron_production_cut={cut_val}) "
+                    f"временно запрещен: транспорт заряженных частиц не реализован. "
+                    f"Допустимо только значение inf."
+                )
+        return self
 
 class BaseProtocolConfig(BaseModel):
     metadata: Optional[SourceMetadataConfig] = None

@@ -4,6 +4,7 @@ import yaml
 import numpy as np
 from pathlib import Path
 import hepunits as units
+from pydantic import ValidationError
 
 from core.config.models import (
     BoxConfig,
@@ -299,7 +300,7 @@ class TestConfig(unittest.TestCase):
                     },
                 },
                 {
-                    "species": "electron",
+                    "species": "photon",
                     "branching_ratio": 1.0,
                     "spectrum": {
                         "type": "continuous",
@@ -335,7 +336,7 @@ class TestConfig(unittest.TestCase):
         )
         self.assertEqual(exported_cfg.channels[0].angular.type, "cone")
         self.assertAlmostEqual(float(exported_cfg.channels[0].angular.max_polar_angle), 0.25)
-        self.assertEqual(exported_cfg.channels[1].species, "electron")
+        self.assertEqual(exported_cfg.channels[1].species, "photon")
         self.assertEqual(exported_cfg.channels[1].spectrum.type, "continuous")
         np.testing.assert_allclose(
             exported_cfg.channels[1].spectrum.energy_grid,
@@ -347,6 +348,20 @@ class TestConfig(unittest.TestCase):
         )
         self.assertEqual(exported_cfg, orig_cfg)
 
+        # Запрет неподдерживаемых нефотонных видов частиц на уровне схемы конфигурации
+        for bad_species in ("electron", "positron", "alpha"):
+            bad_cfg_dict = dict(source_cfg_dict)
+            bad_cfg_dict["channels"] = [
+                {
+                    "species": bad_species,
+                    "branching_ratio": 1.0,
+                    "spectrum": {"type": "discrete", "lines": [["140.5 keV", 1.0]]},
+                    "angular": {"type": "isotropic"},
+                }
+            ]
+            with self.assertRaises(ValidationError):
+                SourceConfig.model_validate(bad_cfg_dict)
+
     def test_atomic_relaxation_and_production_cuts_full_config_roundtrip(self) -> None:
         """
         Проверка сквозного инварианта Roundtrip export(build(config)) == config (Фаза 4)
@@ -354,7 +369,23 @@ class TestConfig(unittest.TestCase):
         (enable_atomic_relaxation: true) и порогами рождения вторичных частиц
         (photon_production_cut, electron_production_cut: конечное значение и inf).
         """
-        for electron_cut_raw in ("25.0 keV", "inf"):
+        # Конечный electron_production_cut должен немедленно отклоняться схемой (fail-fast)
+        with self.assertRaises(ValidationError):
+            SimulationManagerConfig.model_validate(
+                {
+                    "stop_time": "1.5 s",
+                    "particles_number": 2000,
+                    "min_energy": "1.0 keV",
+                    "batch_capacity": 500,
+                    "buffer_capacity": 2000,
+                    "seed": 202644,
+                    "enable_atomic_relaxation": True,
+                    "photon_production_cut": "2.5 keV",
+                    "electron_production_cut": "25.0 keV",
+                }
+            )
+
+        for electron_cut_raw in ("inf",):
             full_cfg_dict = {
                 "simulation_manager": {
                     "stop_time": "1.5 s",

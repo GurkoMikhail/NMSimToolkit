@@ -56,7 +56,7 @@ class TestGantryNode(unittest.TestCase):
 
         camera_2, slots_2 = create_default_gamma_camera(name="Camera_2")
         camera_vm_2 = GammaCameraViewModel(camera_2, slots=slots_2)
-        camera_2.local_matrix = compute_orbit_matrix(radius=250.0, angle=180.0, z=0.0, half_thickness=camera_vm_2.half_thickness)
+        camera_2.local_matrix = compute_orbit_matrix(radius=250.0, angle=float(np.pi), z=0.0, half_thickness=camera_vm_2.half_thickness)
 
         gantry.add_child(camera_1)
         gantry.add_child(camera_2)

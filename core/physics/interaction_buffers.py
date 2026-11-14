@@ -338,27 +338,26 @@ class EscapedParticlesBuffer(NamedTuple):
         return chunk
 
 
+CASCADE_STACK_CAPACITY: int = 32
+
+
 class SecondaryActivationBuffer(NamedTuple):
     """
-    Предвыделенный SoA-буфер точек активации (наведенных вторичных источников).
+    Предвыделенный SoA-буфер вторичных частиц и рабочего стека каскада релаксации.
     Использует Vector3DSoA единообразно с InteractionBuffer и InitialStateBuffer.
     Заполняется на шаге транспорта при взаимодействиях и разряжается в ParticleBank
-    на шаге пополнения с пуассоновским розыгрышем времени испускания.
+    в порядке LIFO на шаге пополнения.
     """
     position: Vector3DSoA
     direction: Vector3DSoA
-    activation_time: NDArray[Time]
+    emission_time: NDArray[Time]
     energy: NDArray[Energy]
     parent_ID: NDArray[ID]
     species: NDArray[Species]
-    target_z: NDArray[Charge]
-    shell_idx: NDArray[Index]
-    process_id: NDArray[ProcessID]
     cursor: NDArray[Index]
     capacity: int
-    enable_atomic_relaxation: bool = False
-    photon_production_cut: Float = Float(np.inf)
-    electron_production_cut: Float = Float(np.inf)
+    cascade_shells: NDArray[Index]
+    cascade_times: NDArray[Time]
 
     @property
     def cursor_value(self) -> int:
@@ -376,31 +375,30 @@ class SecondaryActivationBuffer(NamedTuple):
         self.cursor[0] = 0
 
     @classmethod
-    def allocate(
-        cls,
-        capacity: int,
-        enable_atomic_relaxation: bool = False,
-        photon_production_cut: Float = Float(np.inf),
-        electron_production_cut: Float = Float(np.inf),
-    ) -> 'SecondaryActivationBuffer':
+    def allocate(cls, capacity: int) -> 'SecondaryActivationBuffer':
         if capacity < 0:
             raise ValueError("Емкость SecondaryActivationBuffer должна быть неотрицательной.")
+        stack_capacity = CASCADE_STACK_CAPACITY if capacity > 0 else 0
         return cls(
             position=Vector3DSoA.allocate(capacity, dtype=Length),
             direction=Vector3DSoA.allocate(capacity, dtype=Float),
-            activation_time=np.empty(capacity, dtype=Time),
+            emission_time=np.empty(capacity, dtype=Time),
             energy=np.empty(capacity, dtype=Energy),
             parent_ID=np.empty(capacity, dtype=ID),
             species=np.empty(capacity, dtype=Species),
-            target_z=np.empty(capacity, dtype=Charge),
-            shell_idx=np.empty(capacity, dtype=Index),
-            process_id=np.empty(capacity, dtype=ProcessID),
             cursor=np.zeros(1, dtype=Index),
             capacity=int(capacity),
-            enable_atomic_relaxation=bool(enable_atomic_relaxation),
-            photon_production_cut=Float(photon_production_cut),
-            electron_production_cut=Float(electron_production_cut),
+            cascade_shells=np.empty(stack_capacity, dtype=Index),
+            cascade_times=np.empty(stack_capacity, dtype=Time),
         )
+
+    @classmethod
+    def disabled(cls) -> 'SecondaryActivationBuffer':
+        """Возвращает общий пустой буфер нулевой емкости для отключенного канала вторичных частиц."""
+        return _DISABLED_ACTIVATION_BUFFER
+
+
+_DISABLED_ACTIVATION_BUFFER: SecondaryActivationBuffer = SecondaryActivationBuffer.allocate(0)
 
 
 class SimulationDataBuffer(NamedTuple):
@@ -459,6 +457,7 @@ class SimulationDataBuffer(NamedTuple):
 
 
 __all__ = [
+    "CASCADE_STACK_CAPACITY",
     "TELEMETRY_ORDER",
     "ChunkType",
     "TelemetryBuffer",

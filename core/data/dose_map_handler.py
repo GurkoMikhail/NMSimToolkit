@@ -4,11 +4,13 @@
 """
 
 import logging
+import math
 from collections.abc import Mapping
 from multiprocessing import shared_memory
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 import h5py
+from numba import njit
 import numpy as np
 
 from core.data.data_handlers import BaseDataHandler
@@ -16,6 +18,67 @@ from core.physics.interaction_buffers import ChunkType
 from core.scene.dose_grid_node import DoseGridNode
 
 _logger = logging.getLogger(__name__)
+
+
+@njit(cache=True)
+def _accumulate_dose_grid_kernel(
+    pos_x: np.ndarray,
+    pos_y: np.ndarray,
+    pos_z: np.ndarray,
+    edep: np.ndarray,
+    inv_mat: np.ndarray,
+    ox: float,
+    oy: float,
+    oz: float,
+    sx: float,
+    sy: float,
+    sz: float,
+    dose_grid: np.ndarray,
+) -> None:
+    """
+    Накапливает энерговыделение в трёхмерной воксельной сетке без промежуточных аллокаций.
+    """
+    nx = dose_grid.shape[0]
+    ny = dose_grid.shape[1]
+    nz = dose_grid.shape[2]
+
+    m00 = inv_mat[0, 0]
+    m01 = inv_mat[0, 1]
+    m02 = inv_mat[0, 2]
+    m03 = inv_mat[0, 3]
+    m10 = inv_mat[1, 0]
+    m11 = inv_mat[1, 1]
+    m12 = inv_mat[1, 2]
+    m13 = inv_mat[1, 3]
+    m20 = inv_mat[2, 0]
+    m21 = inv_mat[2, 1]
+    m22 = inv_mat[2, 2]
+    m23 = inv_mat[2, 3]
+
+    inv_sx = 1.0 / sx
+    inv_sy = 1.0 / sy
+    inv_sz = 1.0 / sz
+
+    for idx in range(pos_x.shape[0]):
+        px = float(pos_x[idx])
+        py = float(pos_y[idx])
+        pz = float(pos_z[idx])
+
+        lx = m00 * px + m01 * py + m02 * pz + m03
+        ly = m10 * px + m11 * py + m12 * pz + m13
+        lz = m20 * px + m21 * py + m22 * pz + m23
+
+        ix = int(math.floor((lx - ox) * inv_sx))
+        if ix < 0 or ix >= nx:
+            continue
+        iy = int(math.floor((ly - oy) * inv_sy))
+        if iy < 0 or iy >= ny:
+            continue
+        iz = int(math.floor((lz - oz) * inv_sz))
+        if iz < 0 or iz >= nz:
+            continue
+
+        dose_grid[ix, iy, iz] += edep[idx]
 
 
 class DoseGridEntry:
@@ -111,37 +174,28 @@ class DoseGridEntry:
 
     def accumulate(self, pos_x: np.ndarray, pos_y: np.ndarray, pos_z: np.ndarray, edep: np.ndarray) -> None:
         """
-        Векторизованное накопление энерговыделения для данной сетки.
+        JIT-ускоренное накопление энерговыделения для данной сетки.
         Глобальные координаты взаимодействий (pos_x, pos_y, pos_z) переводятся в локальную
-        систему координат сетки через inverse_global_matrix.
+        систему координат сетки через inverse_global_matrix без промежуточных аллокаций.
         """
         if self._dose_grid is None or len(pos_x) == 0:
             return
 
-        n_pts = len(pos_x)
-        p_homo = np.ones((n_pts, 4), dtype=np.float64)
-        p_homo[:, 0] = pos_x
-        p_homo[:, 1] = pos_y
-        p_homo[:, 2] = pos_z
-
-        p_local = np.matmul(p_homo, self.inverse_global_matrix.T)[:, :3]
-
         ox, oy, oz = self.origin
         sx, sy, sz = self.voxel_size
-        nx, ny, nz = self.grid_shape
-
-        ix = np.floor((p_local[:, 0] - ox) / sx).astype(np.int64)
-        iy = np.floor((p_local[:, 1] - oy) / sy).astype(np.int64)
-        iz = np.floor((p_local[:, 2] - oz) / sz).astype(np.int64)
-
-        in_bounds = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & (iz >= 0) & (iz < nz)
-        if not np.any(in_bounds):
-            return
-
-        np.add.at(
+        _accumulate_dose_grid_kernel(
+            np.asarray(pos_x, dtype=np.float64),
+            np.asarray(pos_y, dtype=np.float64),
+            np.asarray(pos_z, dtype=np.float64),
+            np.asarray(edep, dtype=self.dtype),
+            self.inverse_global_matrix,
+            ox,
+            oy,
+            oz,
+            sx,
+            sy,
+            sz,
             self._dose_grid,
-            (ix[in_bounds], iy[in_bounds], iz[in_bounds]),
-            np.asarray(edep[in_bounds], dtype=self.dtype),
         )
 
     def clear(self) -> None:

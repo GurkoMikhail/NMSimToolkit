@@ -309,7 +309,10 @@ def _classify_domain_breakdown(profiler: cProfile.Profile) -> CProfileDomainBrea
                 "_push_uncollided_to_initial_state_kernel",
                 "_push_to_dead_particles_kernel",
                 "_push_to_escaped_particles_kernel",
+                "finalize_step_kernel",
                 "_write_single_initial_state",
+                "_write_single_dead_particle",
+                "_write_single_escaped_particle",
                 "_is_uncollided",
                 "_ensure_step_capacity",
                 "_record_finished_histories",
@@ -337,7 +340,6 @@ def _classify_domain_breakdown(profiler: cProfile.Profile) -> CProfileDomainBrea
             "_photoelectric_kernel" in fn_lower
             or "_compton_kernel" in fn_lower
             or "_coherent_kernel" in fn_lower
-            or "update_navigation_state_rotate_kernel" in fn_lower
             or "processes_kernels.py" in norm_file
             or "processes.py" in norm_file
         ):
@@ -355,7 +357,7 @@ def _classify_domain_breakdown(profiler: cProfile.Profile) -> CProfileDomainBrea
             "sources.py" in norm_file
             or "particles.py" in norm_file
             or "particles_kernels.py" in norm_file
-            or fn_lower in ("_replenish_bank", "_calculate_time_step", "_distribute_quotas", "inject_particles")
+            or fn_lower in ("_replenish_bank", "_calculate_time_step", "_distribute_quotas")
             or "bit_generator" in fn_lower
             or "_generator" in norm_file
         ):
@@ -383,7 +385,7 @@ def _classify_domain_breakdown(profiler: cProfile.Profile) -> CProfileDomainBrea
                         "data_handlers.py" in c_norm
                         or "dose_map_handler.py" in c_norm
                         or "arraysetops" in c_norm
-                        or "_flush_dead_particles" in c_fn
+                        or "_process_dead_particles" in c_fn
                         or "_format_and_write" in c_fn
                         or "_process_interactions" in c_fn
                     ):
@@ -392,11 +394,8 @@ def _classify_domain_breakdown(profiler: cProfile.Profile) -> CProfileDomainBrea
                         caller_weights["hdf5"] += c_weight
                     elif c_fn in (
                         "_ensure_step_capacity",
-                        "_record_finished_histories",
                         "_check_no_overflow",
-                        "_apply_invalidators",
-                        "_invalidate_by_energy",
-                        "_invalidate_by_volume",
+                        "finalize_step_kernel",
                         "_flush_channel",
                         "_flush_through",
                         "flush_all",

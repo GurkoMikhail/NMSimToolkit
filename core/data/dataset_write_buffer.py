@@ -52,12 +52,14 @@ class _GroupState:
             после первого обращения к существующим в файле датасетам заменяется на их ``chunks[0]``.
         pending_parts: Накопленные порции по полям (списки массивов; конкатенируются только при сбросе).
         pending_rows: Число накопленных, ещё не записанных строк (одинаково для всех полей группы).
+        schema_validated: Признак того, что структура, типы и чанкирование группы в файле уже проверены.
     """
 
     layouts: Dict[str, DatasetLayout]
     chunk_rows: int
     pending_parts: Dict[str, List[np.ndarray]] = field(default_factory=dict)
     pending_rows: int = 0
+    schema_validated: bool = False
 
 
 class DatasetWriteBuffer:
@@ -273,6 +275,16 @@ class DatasetWriteBuffer:
                 датасет не чанкирован.
             ValueError: ``dtype`` или ``row_shape`` существующего датасета не совпадают со схемой.
         """
+        if state.schema_validated:
+            first_field = next(iter(state.layouts), None)
+            if first_field is None:
+                return 0, None
+            first_path = self._dataset_path(group_path, first_field)
+            if first_path not in h5_file:
+                state.schema_validated = False
+                return 0, None
+            return int(h5_file[first_path].shape[0]), None
+
         present = [
             field_name
             for field_name in state.layouts
@@ -308,6 +320,7 @@ class DatasetWriteBuffer:
             raise RuntimeError(f"Длины датасетов группы '{group_path}' в файле различаются: {lengths}.")
         if len(set(chunk_heads.values())) != 1:
             raise RuntimeError(f"Размеры чанков датасетов группы '{group_path}' в файле различаются: {chunk_heads}.")
+        state.schema_validated = True
         return next(iter(lengths.values())), next(iter(chunk_heads.values()))
 
     def _flush_group(
@@ -343,6 +356,7 @@ class DatasetWriteBuffer:
             self._write_field(h5_file, group_path, field_name, layout, state.chunk_rows, file_rows, head)
             remaining_parts[field_name] = [tail] if tail.shape[0] > 0 else []
 
+        state.schema_validated = True
         state.pending_parts = remaining_parts
         state.pending_rows -= rows_to_write
 

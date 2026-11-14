@@ -98,7 +98,7 @@ class SPECTManipulator(QObject):
         thickness_val = self.half_thickness if half_thickness is None else float(half_thickness)
         return compute_orbit_matrix(
             radius=self.radius,
-            angle=self.angle,
+            angle=float(np.radians(self.angle)),
             z=self.z_pos,
             half_thickness=thickness_val,
         )

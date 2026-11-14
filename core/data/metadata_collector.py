@@ -8,16 +8,11 @@
 metadata/gantry, metadata/geometry, metadata/source, metadata/simulation.
 """
 
-from typing import Any, Dict, List, Optional
+import math
+from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 import numpy as np
 import hepunits as units
 
-from core.config.models import (
-    BaseProtocolConfig,
-    CustomSweepProtocolConfig,
-    SimulationManagerConfig,
-    StepAndShootProtocolConfig,
-)
 from core.geometry.direct_collimators import DirectParallelCollimator
 from core.geometry.geometries import Box
 from core.geometry.parametric_collimators import ParametricParallelCollimator
@@ -27,6 +22,57 @@ from core.scene.gantry_node import GantryNode
 from core.scene.gamma_camera_node import GammaCameraNode
 from core.scene.nodes import CompositeNode, SpatialNode
 from core.source.sources import Source
+
+
+@runtime_checkable
+class ISourceMetadataInfo(Protocol):
+    """Протокол метаданных радионуклида и фантома в конфигурации протокола."""
+
+    radionuclide: Optional[str]
+    phantom_type: Optional[str]
+
+
+@runtime_checkable
+class IProtocolConfig(Protocol):
+    """Базовый протокол конфигурации процедуры сканирования."""
+
+    metadata: Optional[ISourceMetadataInfo]
+
+
+@runtime_checkable
+class ICustomSweepProtocol(IProtocolConfig, Protocol):
+    """Протокол параметрического перебора переменных CustomSweep."""
+
+    grid_variables: Dict[str, List[float]]
+    zipped_variables: Dict[str, List[float]]
+
+
+@runtime_checkable
+class IStepAndShootProtocol(IProtocolConfig, Protocol):
+    """Протокол пошаговой круговой томографии StepAndShoot."""
+
+    steps: int
+    start_angle: float
+    end_angle: float
+    endpoint: bool
+    rotation_direction: str
+    time_per_step: float
+    radius: Optional[Any]
+
+
+@runtime_checkable
+class ISimulationConfig(Protocol):
+    """Протокол параметров запуска менеджера симуляции."""
+
+    particles_number: int
+    start_time: float
+    stop_time: Optional[float]
+
+
+def _format_half_life(half_life: float) -> float:
+    """Конвертирует период полураспада в нс, защищая inf от OverflowError в round."""
+    raw_val = float(half_life) / float(units.ns)
+    return round(raw_val, 6) if math.isfinite(raw_val) else raw_val
 
 
 def _find_nodes_recursive(current_node: SpatialNode, target_class: type) -> List[Any]:
@@ -86,12 +132,12 @@ def _are_head_specs_equal(first_spec: Dict[str, Any], second_spec: Dict[str, Any
 class ProtocolMetadataProvider:
     """
     Провайдер метаданных протокола сканирования.
-    Инспектирует конфигурацию протокола исследования со строгой проверкой типов через isinstance.
+    Инспектирует конфигурацию протокола исследования через абстрактные Protocol-контракты.
     """
 
     def collect(
         self,
-        protocol: Optional[BaseProtocolConfig],
+        protocol: Optional[IProtocolConfig],
         context: Dict[str, Any],
         task_id: int,
     ) -> Dict[str, Any]:
@@ -100,12 +146,12 @@ class ProtocolMetadataProvider:
         """
         view_index: int = int(context.get("view_index", task_id))
 
-        if isinstance(protocol, StepAndShootProtocolConfig):
+        if isinstance(protocol, IStepAndShootProtocol):
             result: Dict[str, Any] = {
                 "modality": "StepAndShoot",
                 "view_index": view_index,
                 "views_total": int(protocol.steps),
-                "exposure_time": round(float(protocol.time_per_step) / float(units.s), 6),
+                "exposure_time": round(float(protocol.time_per_step) / float(units.ns), 6),
             }
             if isinstance(protocol.radius, list):
                 if protocol.radius:
@@ -114,7 +160,7 @@ class ProtocolMetadataProvider:
                 result["orbit_radius"] = float(protocol.radius) / float(units.mm)
             return result
 
-        if isinstance(protocol, CustomSweepProtocolConfig):
+        if isinstance(protocol, ICustomSweepProtocol):
             views_count: int = 1
             if protocol.zipped_variables:
                 first_variable_values = next(iter(protocol.zipped_variables.values()))
@@ -219,10 +265,10 @@ class GantryMetadataProvider:
     def collect(
         self,
         root_scene: SpatialNode,
-        protocol: Optional[BaseProtocolConfig] = None,
+        protocol: Optional[IProtocolConfig] = None,
         context: Optional[Dict[str, Any]] = None,
         task_id: int = 0,
-        sim_config: Optional[SimulationManagerConfig] = None,
+        sim_config: Optional[ISimulationConfig] = None,
     ) -> Dict[str, Any]:
         context_dict: Dict[str, Any] = context if context is not None else {}
         gantry_nodes: List[GantryNode] = _find_nodes_recursive(root_scene, GantryNode)
@@ -236,7 +282,7 @@ class GantryMetadataProvider:
             gantry_angle = float(context_dict["gantry_angle"])
         elif "current_angle" in context_dict:
             gantry_angle = float(context_dict["current_angle"])
-        elif isinstance(protocol, StepAndShootProtocolConfig):
+        elif isinstance(protocol, IStepAndShootProtocol):
             gantry_angle = float(protocol.start_angle)
 
         if gantry_angle is not None:
@@ -244,7 +290,7 @@ class GantryMetadataProvider:
 
         # 2. Специфичные параметры круговой томографии StepAndShoot
         view_index = int(context_dict.get("view_index", task_id))
-        if isinstance(protocol, StepAndShootProtocolConfig):
+        if isinstance(protocol, IStepAndShootProtocol):
             gantry_data["rotation_direction"] = str(protocol.rotation_direction)
             if isinstance(protocol.radius, list):
                 if protocol.radius:
@@ -258,19 +304,19 @@ class GantryMetadataProvider:
             if steps_count > 1:
                 denominator = (steps_count - 1) if protocol.endpoint else steps_count
                 angular_step = abs(float(protocol.end_angle) - float(protocol.start_angle)) / float(denominator)
-                gantry_data["angular_step"] = float(np.rad2deg(angular_step))
+                gantry_data["angular_step"] = float(angular_step) / float(units.rad)
 
-        # 3. Время экспозиции кадра (frame_duration) в секундах (записывается только если > 0.0)
+        # 3. Время экспозиции кадра (frame_duration) в наносекундах (записывается только если > 0.0)
         frame_duration_val: Optional[float] = None
-        if isinstance(protocol, StepAndShootProtocolConfig):
-            frame_duration_val = round(float(protocol.time_per_step) / float(units.s), 6)
+        if isinstance(protocol, IStepAndShootProtocol):
+            frame_duration_val = round(float(protocol.time_per_step) / float(units.ns), 6)
         elif "step_time" in context_dict:
-            frame_duration_val = round(float(context_dict["step_time"]) / float(units.s), 6)
+            frame_duration_val = round(float(context_dict["step_time"]) / float(units.ns), 6)
         elif "current_time" in context_dict:
-            frame_duration_val = round(float(context_dict["current_time"]) / float(units.s), 6)
+            frame_duration_val = round(float(context_dict["current_time"]) / float(units.ns), 6)
         elif "stop_time" in context_dict:
             frame_duration_val = round(
-                (float(context_dict["stop_time"]) - float(context_dict.get("start_time", 0.0))) / float(units.s),
+                (float(context_dict["stop_time"]) - float(context_dict.get("start_time", 0.0))) / float(units.ns),
                 6,
             )
         elif (
@@ -279,7 +325,7 @@ class GantryMetadataProvider:
             and isinstance(sim_config.start_time, (int, float))
         ):
             frame_duration_val = round(
-                (float(sim_config.stop_time) - float(sim_config.start_time)) / float(units.s),
+                (float(sim_config.stop_time) - float(sim_config.start_time)) / float(units.ns),
                 6,
             )
 
@@ -351,9 +397,15 @@ class GeometryMetadataProvider:
         if volume_nodes:
             volumes_dict: Dict[str, Any] = {}
             for volume_node in volume_nodes:
+                ambient_mat = volume_node.ambient_material
+                material_name = (
+                    ambient_mat.name
+                    if ambient_mat is not None
+                    else ", ".join(mat.name for mat in volume_node.material_list)
+                )
                 record: Dict[str, Any] = {
                     "name": volume_node.name,
-                    "material": volume_node.material.name,
+                    "material": material_name,
                     "geometry_type": volume_node.geometry.__class__.__name__,
                     "global_matrix": np.array(volume_node.global_matrix, dtype=np.float64),
                 }
@@ -370,21 +422,23 @@ class GeometryMetadataProvider:
 
 class SourceMetadataProvider:
     """
-    Провайдер паспорта источника и модели фантома (metadata/source).
+    Провайдер паспорта источников и модели фантома (metadata/source).
     """
 
     def collect(
         self,
         root_scene: SpatialNode,
-        protocol: Optional[BaseProtocolConfig] = None,
+        protocol: Optional[IProtocolConfig] = None,
     ) -> Dict[str, Any]:
         sources: List[Source] = _find_nodes_recursive(root_scene, Source)
         if not sources:
             return {}
 
-        primary_source = sources[0]
-        half_life_val = round(float(primary_source.half_life) / float(units.s), 6)
-        simulated_activity_val = round(float(primary_source.initial_activity) / float(units.Bq), 6)
+        half_life_val = _format_half_life(float(sources[0].half_life))
+        simulated_activity_val = round(
+            sum(float(src.initial_activity) / float(units.Bq) for src in sources),
+            6,
+        )
 
         radionuclide_name: Optional[str] = None
         phantom_model_name: Optional[str] = None
@@ -398,7 +452,18 @@ class SourceMetadataProvider:
         source_data: Dict[str, Any] = {
             "half_life": half_life_val,
             "simulated_activity": simulated_activity_val,
+            "sources_count": len(sources),
         }
+        if len(sources) > 1:
+            per_source_data: Dict[str, Dict[str, float]] = {}
+            for src_idx, src in enumerate(sources):
+                base_key = src.name if src.name else f"source_{src_idx + 1}"
+                source_key = f"{base_key}_{src_idx + 1}" if base_key in per_source_data else base_key
+                per_source_data[source_key] = {
+                    "half_life": _format_half_life(float(src.half_life)),
+                    "simulated_activity": round(float(src.initial_activity) / float(units.Bq), 6),
+                }
+            source_data["sources"] = per_source_data
         if radionuclide_name:
             source_data["radionuclide"] = radionuclide_name
         if phantom_model_name:
@@ -414,7 +479,7 @@ class SimulationMetadataProvider:
 
     def collect(
         self,
-        sim_config: Optional[SimulationManagerConfig] = None,
+        sim_config: Optional[ISimulationConfig] = None,
         random_seed: Optional[int] = None,
         precision_mode: str = "single",
         active_processes: Optional[List[Any]] = None,
@@ -455,10 +520,10 @@ class ProcedureMetadataCollector:
     def collect(
         self,
         root_scene: SpatialNode,
-        protocol: Optional[BaseProtocolConfig] = None,
+        protocol: Optional[IProtocolConfig] = None,
         context: Optional[Dict[str, Any]] = None,
         task_id: int = 0,
-        sim_config: Optional[SimulationManagerConfig] = None,
+        sim_config: Optional[ISimulationConfig] = None,
         random_seed: Optional[int] = None,
         precision_mode: str = "single",
         active_processes: Optional[List[Any]] = None,

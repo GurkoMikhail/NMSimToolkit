@@ -12,7 +12,7 @@ _logger = logging.getLogger(__name__)
 class DoseGridViewModel(NodeViewModel):
     """
     Модель представления узла сетки дозы DoseGridNode (паттерн MVVM).
-    Предоставляет реактивные свойства size, dose_voxel_size, grid_shape, memory_mb,
+    Предоставляет реактивные свойства size, dose_voxel_size, grid_shape, memory_footprint,
     а также сигналы обновления параметров для PropertyInspector и VTKViewport.
     """
 
@@ -36,7 +36,7 @@ class DoseGridViewModel(NodeViewModel):
         self.core_node.size = size_array
         self.property_changed.emit('size', size_array)
         self.property_changed.emit('grid_shape', self.grid_shape)
-        self.property_changed.emit('memory_mb', self.memory_mb)
+        self.property_changed.emit('memory_footprint', self.memory_footprint)
 
     @property
     def dose_voxel_size(self) -> float:
@@ -49,7 +49,7 @@ class DoseGridViewModel(NodeViewModel):
         self.core_node.dose_voxel_size = voxel_size_float
         self.property_changed.emit('dose_voxel_size', voxel_size_float)
         self.property_changed.emit('grid_shape', self.grid_shape)
-        self.property_changed.emit('memory_mb', self.memory_mb)
+        self.property_changed.emit('memory_footprint', self.memory_footprint)
 
     @property
     def grid_shape(self) -> Tuple[int, int, int]:
@@ -58,9 +58,9 @@ class DoseGridViewModel(NodeViewModel):
         return (int(shape_vals[0]), int(shape_vals[1]), int(shape_vals[2]))
 
     @property
-    def memory_mb(self) -> float:
-        """Расход памяти RAM для сетки с учетом выбранного типа данных (dtype) в МБ."""
-        return float(self.core_node.memory_mb)
+    def memory_footprint(self) -> int:
+        """Расход памяти RAM для сетки с учетом выбранного типа данных (dtype) в байтах."""
+        return int(self.core_node.memory_footprint)
 
     @property
     def dtype(self) -> str:
@@ -71,7 +71,7 @@ class DoseGridViewModel(NodeViewModel):
     def dtype(self, val: str) -> None:
         self.core_node.dtype = val
         self.property_changed.emit('dtype', self.core_node.dtype)
-        self.property_changed.emit('memory_mb', self.memory_mb)
+        self.property_changed.emit('memory_footprint', self.memory_footprint)
 
     @property
     def origin(self) -> Tuple[float, float, float]:

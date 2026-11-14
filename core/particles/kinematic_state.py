@@ -20,6 +20,7 @@ class KinematicState(NamedTuple):
     """
 
     is_active: NDArray[np.bool_]
+    is_uncollided: NDArray[np.bool_]
     species: NDArray[Species]
 
     # Вектор пространственного положения
@@ -46,6 +47,7 @@ class KinematicState(NamedTuple):
 
         tracked_arrays = [
             self.is_active,
+            self.is_uncollided,
             self.species,
             self.energy,
             self.distance_traveled,
@@ -72,6 +74,7 @@ class KinematicState(NamedTuple):
         """
         buffer = cls(
             is_active=np.zeros(capacity, dtype=np.bool_),
+            is_uncollided=np.ones(capacity, dtype=np.bool_),
             species=np.empty(capacity, dtype=Species),
             position=Vector3DSoA.allocate(capacity, dtype=Length),
             direction=Vector3DSoA.allocate(capacity, dtype=Float),

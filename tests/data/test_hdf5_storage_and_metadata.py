@@ -55,7 +55,6 @@ from core.physics.interaction_buffers import ChunkType
 from core.physics.processes import (
     CoherentScattering,
     ComptonScattering,
-    PairProduction,
     PhotoelectricEffect,
     get_process_mapping,
     get_species_mapping,
@@ -96,11 +95,10 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
         self.assertIn(0, proc_mapping)
         self.assertIn(1, proc_mapping)
         self.assertIn(2, proc_mapping)
-        self.assertIn(3, proc_mapping)
+        self.assertNotIn(3, proc_mapping)
         self.assertEqual(proc_mapping[0], PhotoelectricEffect.__name__)
         self.assertEqual(proc_mapping[1], ComptonScattering.__name__)
         self.assertEqual(proc_mapping[2], CoherentScattering.__name__)
-        self.assertEqual(proc_mapping[3], PairProduction.__name__)
 
         species_mapping = get_species_mapping()
         self.assertEqual(species_mapping[0], "Photon")
@@ -386,7 +384,8 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
             self.assertAlmostEqual(float(gantry_grp["orbit_radius"][()]), 250.0)
             self.assertEqual(gantry_grp["orbit_radius"].attrs["units"], "mm")
             self.assertEqual(gantry_grp.attrs["rotation_direction"], "CCW")
-            self.assertAlmostEqual(float(gantry_grp["frame_duration"][()]), 15.0)
+            self.assertAlmostEqual(float(gantry_grp["frame_duration"][()]), float(15.0 * units.s))
+            self.assertEqual(gantry_grp["frame_duration"].attrs["units"], "ns")
             self.assertIn("pose_matrix_detector_1", gantry_grp)
             self.assertNotIn("pose_matrix_Detector_1", gantry_grp)
             self.assertEqual(gantry_grp.attrs["detector_1_name"], "Detector_1")
@@ -414,8 +413,8 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
             # 2b. Группа protocol
             self.assertIn("protocol", meta)
             proto_grp = meta["protocol"]
-            self.assertAlmostEqual(float(proto_grp["exposure_time"][()]), 15.0)
-            self.assertEqual(proto_grp["exposure_time"].attrs["units"], "s")
+            self.assertAlmostEqual(float(proto_grp["exposure_time"][()]), float(15.0 * units.s))
+            self.assertEqual(proto_grp["exposure_time"].attrs["units"], "ns")
             self.assertAlmostEqual(float(proto_grp["orbit_radius"][()]), 250.0)
             self.assertEqual(proto_grp["orbit_radius"].attrs["units"], "mm")
 
@@ -424,9 +423,9 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
             src_grp = meta["source"]
             self.assertEqual(src_grp.attrs["radionuclide"], "161Tb")
             self.assertEqual(src_grp.attrs["phantom_type"], "NEMA IEC Body Phantom")
-            self.assertAlmostEqual(float(src_grp["half_life"][()]), 6.0 * 3600.0)
+            self.assertAlmostEqual(float(src_grp["half_life"][()]), float(6.0 * units.hour))
             self.assertAlmostEqual(float(src_grp["simulated_activity"][()]), 50.0 * 1e6)
-            self.assertEqual(src_grp["half_life"].attrs["units"], "s")
+            self.assertEqual(src_grp["half_life"].attrs["units"], "ns")
             self.assertEqual(src_grp["simulated_activity"].attrs["units"], "Bq")
 
             # 4. Группа simulation
@@ -633,9 +632,8 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
         self.assertEqual(len(written_ops), 0)
         assembler.finalize()
         self.assertGreater(len(written_ops), 0)
-        self.assertEqual(len(assembler.initial_states_chunks), 0)
-        self.assertEqual(len(assembler.interactions_chunks), 0)
-        self.assertEqual(len(assembler.scored_particles), 0)
+        self.assertEqual(len(assembler._pid_to_tree), 0)
+        self.assertEqual(len(assembler._deferred_trees), 0)
 
         # Проверяем также суммирование дозы при двух вызовах DoseMapHandler.finalize()
         dose_node = DoseGridNode(name="PhantomDose", size=(20.0, 20.0, 20.0), dose_voxel_size=10.0)
@@ -756,8 +754,8 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
             self.assertNotIn("crystal_dimensions_GammaCamera_2", geom_grp)
             self.assertNotIn("collimator_hole_diameter_GammaCamera_1", geom_grp)
 
-            self.assertEqual(float(src_grp["half_life"][()]), 595296.0)
-            self.assertEqual(float(src_grp.attrs["half_life"]), 595296.0)
+            self.assertEqual(float(src_grp["half_life"][()]), round(float(6.89 * units.day) / float(units.ns), 6))
+            self.assertEqual(float(src_grp.attrs["half_life"]), round(float(6.89 * units.day) / float(units.ns), 6))
 
     def test_simulation_manager_unified_rng(self) -> None:
         """
@@ -823,9 +821,9 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
                 "pending_arrival_time": 105.0 * units.ns,
             },
         )
-        self.assertEqual(float(mgr_resumed.t_ref), 0.0)
-        self.assertEqual(float(mgr_resumed.t_last), float(95.0 * units.ns))
-        self.assertEqual(float(mgr_resumed.pending_arrival_time), float(105.0 * units.ns))
+        self.assertEqual(float(mgr_resumed.primary_source.t_ref), 0.0)
+        self.assertEqual(float(mgr_resumed.primary_source.t_last), float(95.0 * units.ns))
+        self.assertEqual(float(mgr_resumed.primary_source.pending_arrival_time), float(105.0 * units.ns))
         np.testing.assert_array_equal(mgr_resumed.rng.random(5), expected_next_values)
 
     @staticmethod

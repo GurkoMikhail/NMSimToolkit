@@ -2,10 +2,10 @@ import pytest
 import numpy as np
 import ctypes
 from core.particles.particles import ParticleBank
-from core.physics.physics_buffer import PhysicsBuffer, ElementCSR
+from core.physics.physics_buffer import PhysicsBuffer, ElementCSR, WoodcockMajorantBank
 from core.physics.physics_compiler import PhysicsCompiler
 from core.physics.interaction_buffers import InteractionBuffer, RNGContext
-from core.materials.material_bank import MaterialBank, MaterialInfoDType, MaterialPointerDType
+from core.materials.material_bank import MaterialBank, MaterialPointerDType
 from core.other.typing_definitions import Index, Float, Charge, CFuncAddress, CMaterialFunc
 from core.transport.transport_buffer import TransportBuffer
 
@@ -41,10 +41,6 @@ def mock_woodcock_cfunc(x, y, z):
 @pytest.fixture
 def mock_physics_buffer():
     # 2 materials: 0 (Majorant/Water), 1 (Bone)
-    mat_info = np.zeros(2, dtype=MaterialInfoDType)
-    mat_info[0]['density'] = 1.0
-    mat_info[1]['density'] = 2.0
-
     mat_pointers = np.zeros(2, dtype=MaterialPointerDType)
     mat_pointers[0]['start_idx'] = 0
     mat_pointers[0]['length'] = 2
@@ -68,7 +64,6 @@ def mock_physics_buffer():
     log_e_max = Float(np.log(10.0))
     lookup_num_bins = 4
     material_bank = MaterialBank(
-        mat_info_buffer=mat_info,
         mat_pointers=mat_pointers,
         physics_energy_grid=physics_energy_grid,
         physics_lac_table=physics_lac_table,
@@ -82,12 +77,30 @@ def mock_physics_buffer():
     )
     material_bank._validate()
 
-    majorant_material_map = np.array([0, 1], dtype=Index)
+    # Mat 0 has total LAC 1.0; volume 0 uses cfunc pointing to material 1
+    majorant_material_map = np.array([-1, 1], dtype=Index)
+
+    woodcock_set_pointers = np.zeros(1, dtype=MaterialPointerDType)
+    woodcock_set_pointers[0]['start_idx'] = 0
+    woodcock_set_pointers[0]['length'] = 2
+    woodcock_set_pointers[0]['lookup_offset'] = 0
+    woodcock_energy_grid = np.array([0.1, 10.0], dtype=Float)
+    woodcock_majorant_lac = np.array([1.0, 1.0], dtype=Float)
+    woodcock_majorant_bank = WoodcockMajorantBank(
+        volume_set_map=np.array([0, -1], dtype=Index),
+        set_pointers=woodcock_set_pointers,
+        energy_grid=woodcock_energy_grid,
+        log_energy_grid=np.log(woodcock_energy_grid).astype(Float),
+        majorant_lac=woodcock_majorant_lac,
+        log_majorant_lac=np.log(woodcock_majorant_lac).astype(Float),
+        lookup_bin_start=np.zeros(4, dtype=Index),
+    )
 
     woodcock_function_pointers = np.zeros(2, dtype=CFuncAddress)
     # Set cfunc for volume 0 to point to material 1
     woodcock_function_pointers[0] = ctypes.cast(mock_woodcock_cfunc, ctypes.c_void_p).value
 
+    element_partial_fractions = np.ones((4, 2, 2), dtype=Float)
     element_partial_fractions = np.zeros((4, 2, 2), dtype=Float)
     element_partial_fractions[0:2, :, 0] = 1.0
     element_partial_fractions[2:4, :, 0] = 0.5
@@ -102,6 +115,7 @@ def mock_physics_buffer():
     return PhysicsBuffer(
         material_bank=material_bank,
         majorant_material_map=majorant_material_map,
+        woodcock_majorant_bank=woodcock_majorant_bank,
         woodcock_function_pointers=woodcock_function_pointers,
         element_csr=element_csr,
         relaxation_bank=PhysicsCompiler()._build_atomic_relaxation_bank(

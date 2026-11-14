@@ -118,7 +118,7 @@ class TestParametricCollimator(unittest.TestCase):
             collimator.septa = 0.0
 
     def test_parametric_collimator_numba_compilation_and_tracing(self) -> None:
-        """Проверка компиляции кернелов Numba и функции _parametric_function для HEXAGONAL и SQUARE."""
+        """Проверка компиляции кернелов Numba @cfunc для HEXAGONAL и SQUARE каналов."""
         collimator = ParametricParallelCollimator(
             size=[100.0, 100.0, 20.0],
             hole_diameter=2.0,
@@ -129,22 +129,22 @@ class TestParametricCollimator(unittest.TestCase):
 
         cfunc_hex = collimator._compile_cfunc()
         self.assertTrue(callable(cfunc_hex))
-
-        # Тест векторизованной трассировки точек
-        test_points = np.array([
-            [0.0, 0.0, 0.0],
-            [10.0, 10.0, 0.0],
-        ], dtype=float)
-        in_channels, effective_mat = collimator._parametric_function(test_points)
-        self.assertEqual(len(in_channels), 2)
-        self.assertIsInstance(effective_mat, Material)
+        hole_id = collimator._resolve_hole_material().ID
+        self.assertEqual(int(cfunc_hex(0.0, 0.0, 0.0)), int(hole_id))
+        self.assertEqual(
+            int(cfunc_hex(0.0, float(collimator._corner[1]), 0.0)),
+            int(self.lead_material.ID),
+        )
 
         # Переключение на квадратные каналы
         collimator.hole_shape = CollimatorHoleShape.SQUARE
         cfunc_square = collimator._compile_cfunc()
         self.assertTrue(callable(cfunc_square))
-        in_channels_sq, _ = collimator._parametric_function(test_points)
-        self.assertEqual(len(in_channels_sq), 2)
+        self.assertEqual(int(cfunc_square(0.0, 0.0, 0.0)), int(hole_id))
+        self.assertEqual(
+            int(cfunc_square(float(collimator._square_half_period), 0.0, 0.0)),
+            int(self.lead_material.ID),
+        )
 
     def test_parametric_collimator_material_inheritance(self) -> None:
         """Проверка динамического разрешения материала каналов от родительского объема."""

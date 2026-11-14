@@ -317,7 +317,6 @@ def simulation_worker_task(payload: Tuple[Any, ...]) -> Tuple[Dict[str, float], 
             "rng_state": json.dumps(dict(manager.rng.bit_generator.state)),
             "batch_capacity": int(manager.batch_capacity),
             **(manager.primary_source.export_state() or {}),
-            "secondary_activations": manager.secondary_source.export_state(),
         }
 
         data_manager = DataManager(
@@ -346,20 +345,19 @@ def simulation_worker_task(payload: Tuple[Any, ...]) -> Tuple[Dict[str, float], 
         data_manager.join()
 
         actual_start_time = float(effective_start_time)
-        actual_stop_time = float(manager.global_timer)
+        actual_stop_time = float(manager.primary_source.t_last)
         final_rng_json = json.dumps(manager.rng.bit_generator.state)
         runtime_summary: Dict[str, Any] = {
             "seed": int(effective_seed),
             "actual_start_time": actual_start_time,
             "actual_stop_time": actual_stop_time,
-            "frame_duration": round((actual_stop_time - actual_start_time) / float(units.s), 6),
+            "frame_duration": round((actual_stop_time - actual_start_time) / float(units.ns), 6),
             "particle_id_start": int(initial_particle_id),
             "particle_id_end": int(manager.bank.count),
             "simulated_histories": int(manager.bank.count) - int(initial_particle_id),
             "rng_state": final_rng_json,
             "batch_capacity": int(manager.batch_capacity),
             **(manager.primary_source.export_state() or {}),
-            "secondary_activations": manager.secondary_source.export_state(),
         }
         data_manager.finalize_metadata(status="completed", runtime_summary=runtime_summary)
 

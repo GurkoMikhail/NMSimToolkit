@@ -348,13 +348,20 @@ class TestRoundtripTB161Protocol(unittest.TestCase):
 
                         self.assertEqual(sas_meta["protocol"]["modality"], "StepAndShoot")
                         self.assertEqual(sas_meta["protocol"]["views_total"], 60)
-                        self.assertAlmostEqual(float(sas_meta["protocol"]["exposure_time"]), 30.0)
+                        self.assertTrue(
+                            np.isclose(
+                                float(sas_meta["protocol"]["exposure_time"]),
+                                float(30.0 * units.s),
+                                rtol=1e-12,
+                                atol=1e-6,
+                            )
+                        )
                         self.assertNotIn("orbit_radius", sas_meta["protocol"])
                         self.assertNotIn("orbit_radius", sas_meta["gantry"])
                         self.assertEqual(sas_meta["gantry"]["rotation_direction"], "CW")
                         self.assertAlmostEqual(
                             float(sas_meta["gantry"]["angular_step"]),
-                            3.0,
+                            float(3.0 * units.deg),
                             places=12,
                         )
                         self.assertAlmostEqual(

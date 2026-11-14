@@ -2,10 +2,11 @@
 Модуль описания физических материалов и массивов материалов для воксельных и гетерогенных объемов.
 """
 
-from collections import namedtuple
-from dataclasses import dataclass
-from functools import cache
-from typing import Any, Dict, List, Tuple
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from functools import cached_property
+from types import MappingProxyType
+from typing import Dict, List, Tuple
 
 import hepunits as units
 import numpy as np
@@ -15,7 +16,7 @@ from core.materials.atomic_properties import atomic_number
 from core.other.nonunique_array import NonuniqueArray
 from core.other.typing_definitions import Float, Index
 
-Composition = namedtuple('Composition', ['H'])
+DEFAULT_VACUUM_COMPOSITION: Mapping[str, Float] = MappingProxyType({"H": Float(1.0)})
 
 
 @dataclass(eq=True, frozen=True)
@@ -25,32 +26,23 @@ class Material:
     name: str = 'Vacuum'
     type: str = ''
     density: Float = Float(0.4 * (10 ** (-29)) * units.g / units.cm3)
-    composition: Any = Composition(H=1.0)
+    composition: Mapping[str, Float] = field(
+        default=DEFAULT_VACUUM_COMPOSITION,
+        compare=True,
+        hash=False,
+    )
     ZtoA_ratio: Float = Float(0.0)
     ID: int = 0
 
-    def __lt__(self, other: object) -> bool:
-        if not isinstance(other, Material):
-            return NotImplemented
-        return bool(self.Zeff * self.density < other.Zeff * other.density)
+    def __post_init__(self) -> None:
+        if not isinstance(self.composition, MappingProxyType):
+            object.__setattr__(
+                self,
+                "composition",
+                MappingProxyType({str(el): Float(weight) for el, weight in self.composition.items()}),
+            )
 
-    def __le__(self, other: object) -> bool:
-        if not isinstance(other, Material):
-            return NotImplemented
-        return bool(self.Zeff * self.density <= other.Zeff * other.density)
-
-    def __gt__(self, other: object) -> bool:
-        if not isinstance(other, Material):
-            return NotImplemented
-        return bool(self.Zeff * self.density > other.Zeff * other.density)
-
-    def __ge__(self, other: object) -> bool:
-        if not isinstance(other, Material):
-            return NotImplemented
-        return bool(self.Zeff * self.density >= other.Zeff * other.density)
-
-    @property
-    @cache
+    @cached_property
     def Zeff(self) -> Float:
         """Вычисляет эффективный атомный номер материала по массовым долям элементов."""
         z_eff = 0.0
@@ -58,15 +50,12 @@ class Material:
             z_eff += atomic_number[element] * float(weight)
         return Float(z_eff)
 
-    @property
-    @cache
+    @cached_property
     def composition_dict(self) -> Dict[str, Float]:
         """Возвращает химический состав материала в виде словаря {элемент: массовая_доля}."""
-        raw_dict: Dict[str, Float] = self.composition._asdict()
-        return raw_dict
+        return dict(self.composition)
 
-    @property
-    @cache
+    @cached_property
     def composition_array(self) -> NDArray[Float]:
         """Возвращает массив массовых долей элементов по индексу атомного номера Z (0..92)."""
         comp_arr = np.zeros(shape=93, dtype=Float)
@@ -117,7 +106,7 @@ class MaterialArray(NonuniqueArray):
 
 
 __all__ = [
-    "Composition",
+    "DEFAULT_VACUUM_COMPOSITION",
     "Material",
     "MaterialArray",
 ]

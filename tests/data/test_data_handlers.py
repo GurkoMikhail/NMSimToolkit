@@ -4,6 +4,7 @@ import queue
 import tempfile
 import threading
 import time
+from typing import Any, Sequence
 import unittest
 from multiprocessing import shared_memory
 import numpy as np
@@ -14,7 +15,7 @@ from core.geometry.flattened_scene import FlattenedScene
 from core.geometry.geometries import Box
 from core.geometry.volumes import Volume
 from core.materials.materials import Material
-from core.other.typing_definitions import Float, Index
+from core.other.typing_definitions import Float, ID, Index
 from core.particles.particles import ParticleBank
 from core.physics.interaction_buffers import ChunkType, EscapedParticlesBuffer
 from core.scene.gamma_camera_node import GammaCameraNode
@@ -33,7 +34,10 @@ from core.config.models import HistoryAssemblerHandlerConfig, SensitiveVolumeHan
 from core.config.simulation_worker import _find_nodes_by_names
 from core.transport.ipc_pause_bridge import IpcPauseBridge
 from core.transport.simulation_managers import SimulationManager, SimulationState
-from core.transport.transport_kernels import _push_to_escaped_particles_kernel
+from core.transport.transport_kernels import (
+    _push_to_escaped_particles_kernel,
+    finalize_step_kernel,
+)
 from gui.controllers.ipc_receiver import IPCReceiver
 from gui.controllers.stream_handlers import (
     ControlBufferSHM,
@@ -801,7 +805,7 @@ class TestDataHandlers(unittest.TestCase):
         hist_no_init = HistoryAssemblerHandler(sensitive_volumes=[det_vol], save_initial_states=False)
         self.assertEqual(
             hist_no_init.consumed_chunk_types,
-            frozenset({ChunkType.INTERACTIONS, ChunkType.DEAD_PARTICLES}),
+            frozenset({ChunkType.INITIAL_STATES, ChunkType.INTERACTIONS, ChunkType.DEAD_PARTICLES}),
         )
 
         dose = DoseMapHandler(grid_nodes=[], create_shm=False)
@@ -852,7 +856,7 @@ class TestDataHandlers(unittest.TestCase):
 
     def test_escaped_particles_buffering_and_subscription_gating(self) -> None:
         """
-        Проверка гейтинга _record_finished_histories по подписке и буферизации EscapedParticlesBuffer:
+        Проверка гейтинга финализации шага по подписке и буферизации EscapedParticlesBuffer:
         1. Без подписки на ChunkType.ESCAPED_PARTICLES емкость буфера равна 0 и чанки не создаются.
         2. С подпиской на ChunkType.ESCAPED_PARTICLES и ChunkType.INITIAL_STATES для непрореагировавших
            вылетевших частиц автоматически дозаписываются начальные состояния в initial_states, а точки
@@ -902,10 +906,19 @@ class TestDataHandlers(unittest.TestCase):
 
         sim_no_esc.bank.navigation_state.current_volume[:2] = -1
         sim_no_esc.bank.state.is_active[:2] = True
+        sim_no_esc.bank.state.energy[:2] = Float(140.0)
         sim_no_esc.bank.navigation_state.boundary_distance[:2] = 1.0
 
-        dead_idx = sim_no_esc._apply_invalidators(np.array([0, 1], dtype=Index))
-        self.assertEqual(len(dead_idx), 2)
+        dead_count = finalize_step_kernel(
+            sim_no_esc.bank,
+            np.array([0, 1], dtype=Index),
+            sim_no_esc.min_energy,
+            sim_no_esc.data_buffer.initial_states,
+            sim_no_esc.data_buffer.escaped_particles,
+            sim_no_esc.data_buffer.dead_particles,
+        )
+        self.assertEqual(int(dead_count), 2)
+        self.assertFalse(np.any(sim_no_esc.bank.state.is_active[:2]))
         self.assertNotIn(ChunkType.ESCAPED_PARTICLES, sim_no_esc.consumed_chunk_types)
 
         # 3. Проверка буферизации при наличии подписки на ChunkType.ESCAPED_PARTICLES и ChunkType.INITIAL_STATES
@@ -917,6 +930,9 @@ class TestDataHandlers(unittest.TestCase):
             consumed_chunk_types=frozenset({ChunkType.INITIAL_STATES, ChunkType.ESCAPED_PARTICLES}),
         )
         sim_with_esc.bank.navigation_state.current_volume[:4] = -1
+        sim_with_esc.bank.state.is_active[:4] = True
+        sim_with_esc.bank.navigation_state.boundary_distance[:4] = 1.0
+        sim_with_esc.bank.state.is_uncollided[:4] = np.array([True, False, True, False], dtype=np.bool_)
         sim_with_esc.bank.initial_state.ID[:4] = np.array([11, 22, 33, 44], dtype=Index)
         # Частицы 0 и 2 не взаимодействовали (direction == emission_direction)
         # Частицы 1 и 3 провзаимодействовали (direction != emission_direction)
@@ -930,7 +946,14 @@ class TestDataHandlers(unittest.TestCase):
         sim_with_esc.bank.state.direction.z[:4] = np.array([1.0, 0.0, 1.0, 0.0], dtype=Float)
 
         # Первая порция из 2 частиц меньше емкости буфера (4) -> накапливается в буфере, очередь пуста
-        sim_with_esc._record_finished_histories(np.array([0, 1], dtype=Index))
+        finalize_step_kernel(
+            sim_with_esc.bank,
+            np.array([0, 1], dtype=Index),
+            sim_with_esc.min_energy,
+            sim_with_esc.data_buffer.initial_states,
+            sim_with_esc.data_buffer.escaped_particles,
+            sim_with_esc.data_buffer.dead_particles,
+        )
         self.assertEqual(sim_with_esc.data_buffer.escaped_particles.cursor_value, 2)
         # В initial_states записана только непрореагировавшая частица 0 (ID=11)
         self.assertEqual(sim_with_esc.data_buffer.initial_states.cursor_value, 1)
@@ -939,7 +962,14 @@ class TestDataHandlers(unittest.TestCase):
 
         # Перед вторым шагом (или при записи еще 3 частиц) _ensure_step_capacity сбрасывает буферы,
         # когда remaining_capacity (2) < active_count (3), сохраняя причинно-следственный порядок
-        sim_with_esc._record_finished_histories(np.array([2, 3], dtype=Index))
+        finalize_step_kernel(
+            sim_with_esc.bank,
+            np.array([2, 3], dtype=Index),
+            sim_with_esc.min_energy,
+            sim_with_esc.data_buffer.initial_states,
+            sim_with_esc.data_buffer.escaped_particles,
+            sim_with_esc.data_buffer.dead_particles,
+        )
         self.assertEqual(sim_with_esc.data_buffer.escaped_particles.cursor_value, 4)
         sim_with_esc._ensure_step_capacity(1)
         self.assertEqual(sim_with_esc.data_buffer.escaped_particles.cursor_value, 0)
@@ -1714,6 +1744,234 @@ class TestDataHandlers(unittest.TestCase):
             self.assertEqual(init_grp["emission_position"].dtype, np.float32)
             self.assertEqual(init_grp["emission_direction"].dtype, np.float32)
             self.assertEqual(init_grp["emission_energy"].dtype, np.float32)
+
+    @staticmethod
+    def _make_initial_chunk(
+        particle_ids: Sequence[int],
+        parent_ids: Sequence[int],
+    ) -> dict[str, Any]:
+        count = len(particle_ids)
+        return {
+            'type': ChunkType.INITIAL_STATES,
+            'data': {
+                'particle_ID': np.array(particle_ids, dtype=ID),
+                'parent_ID': np.array(parent_ids, dtype=ID),
+                'emission_time': np.zeros(count, dtype=np.float64),
+                'emission_energy': np.full(count, 0.1405, dtype=np.float64),
+                'pos_x': np.zeros(count, dtype=np.float64),
+                'pos_y': np.zeros(count, dtype=np.float64),
+                'pos_z': np.zeros(count, dtype=np.float64),
+                'dir_x': np.zeros(count, dtype=np.float64),
+                'dir_y': np.zeros(count, dtype=np.float64),
+                'dir_z': np.ones(count, dtype=np.float64),
+            },
+        }
+
+    @staticmethod
+    def _make_interaction_chunk(
+        particle_ids: Sequence[int],
+        volume_ids: Sequence[int],
+    ) -> dict[str, Any]:
+        count = len(particle_ids)
+        return {
+            'type': ChunkType.INTERACTIONS,
+            'data': {
+                'particle_ID': np.array(particle_ids, dtype=ID),
+                'volume_id': np.array(volume_ids, dtype=np.uint32),
+                'pos_x': np.zeros(count, dtype=np.float64),
+                'pos_y': np.zeros(count, dtype=np.float64),
+                'pos_z': np.zeros(count, dtype=np.float64),
+                'dir_x': np.zeros(count, dtype=np.float64),
+                'dir_y': np.zeros(count, dtype=np.float64),
+                'dir_z': np.ones(count, dtype=np.float64),
+                'energy_deposit': np.full(count, 0.05, dtype=np.float64),
+                'process_id': np.ones(count, dtype=np.uint8),
+                'scattering_theta': np.zeros(count, dtype=np.float64),
+                'scattering_phi': np.zeros(count, dtype=np.float64),
+                'material_id': np.zeros(count, dtype=np.uint32),
+                'Z': np.full(count, 53, dtype=np.uint32),
+                'species': np.zeros(count, dtype=np.uint8),
+                'distance_traveled': np.ones(count, dtype=np.float64),
+            },
+        }
+
+    def test_history_assembler_collimator_parent_saved_when_secondary_scored(self) -> None:
+        """
+        Рентген свинцового коллиматора, попавший в кристалл от погибшего в коллиматоре родителя:
+        при передаче pending_parent_ids родитель не отбрасывается при ранней смерти, и в HDF5
+        записываются оба (и родитель, и потомок) без висячего parent_ID.
+        """
+        world = Volume(geometry=Box(1000.0, 1000.0, 1000.0), material=Material(name="Air"), name="World")
+        collimator = Volume(geometry=Box(400.0, 400.0, 20.0), material=Material(name="Pb"), name="Collimator")
+        crystal = Volume(geometry=Box(400.0, 400.0, 10.0), material=Material(name="NaI"), name="Crystal")
+        world.add_child(collimator)
+        world.add_child(crystal)
+
+        handler = HistoryAssemblerHandler(sensitive_volumes=[crystal], save_initial_states=True)
+        self._attach_counting_writer(handler)
+
+        flat_nodes = [vol for vol, _, _ in FlattenedScene(world).flat_list]
+        collimator_id = next(idx for idx, vol in enumerate(flat_nodes) if vol is collimator)
+        crystal_id = handler.target_volumes[0]
+
+        # Первичный фотон (ID=100) рождается, поглощается в коллиматоре и умирает,
+        # но его вторичный рентген ещё не сбросил INITIAL_STATES (100 в pending_parent_ids).
+        handler.process_chunk(self._make_initial_chunk([100], [-1]))
+        handler.process_chunk(self._make_interaction_chunk([100], [collimator_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([100], dtype=ID),
+            'pending_parent_ids': np.array([100], dtype=ID),
+        })
+
+        self.assertIn(100, handler._pid_to_tree)
+        self.assertEqual(len(handler._deferred_trees), 1)
+
+        # Позднее вторичный рентген свинца (ID=101, parent_ID=100) регистрируется в кристалле и умирает.
+        handler.process_chunk(self._make_initial_chunk([101], [100]))
+        handler.process_chunk(self._make_interaction_chunk([101], [crystal_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([101], dtype=ID),
+            'pending_parent_ids': np.empty(0, dtype=ID),
+        })
+
+        self.assertEqual(len(handler._pid_to_tree), 0)
+        self.assertEqual(len(handler._deferred_trees), 0)
+
+        handler.finalize()
+
+        with h5py.File(self.h5_path, "r") as h5_file:
+            saved_pids = h5_file["initial_states/particle_ID"][:].tolist()
+            saved_parents = h5_file["initial_states/parent_ID"][:].tolist()
+            self.assertEqual(set(saved_pids), {100, 101})
+            self.assertEqual(dict(zip(saved_pids, saved_parents)), {100: -1, 101: 100})
+            self.assertIn(100, h5_file["interactions/World/particle_ID"][:].tolist())
+            self.assertIn(101, h5_file["interactions/Crystal/particle_ID"][:].tolist())
+
+    def test_history_assembler_escape_photon_from_scored_parent_saved(self) -> None:
+        """
+        Вылетевший из кристалла флюоресцентный фотон пика вылета от зарегистрированного родителя:
+        начальные состояния и взаимодействия обоих участников сохраняются в HDF5.
+        """
+        handler, crystal_id = self._build_history_handler(1024 * 1024)
+        self._attach_counting_writer(handler)
+
+        handler.process_chunk(self._make_initial_chunk([200], [-1]))
+        handler.process_chunk(self._make_interaction_chunk([200], [crystal_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([200], dtype=ID),
+            'pending_parent_ids': np.array([200], dtype=ID),
+        })
+
+        # Потомок пика вылета взаимодействует только в World вне детектора и умирает
+        handler.process_chunk(self._make_initial_chunk([201], [200]))
+        handler.process_chunk(self._make_interaction_chunk([201], [0]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([201], dtype=ID),
+            'pending_parent_ids': np.empty(0, dtype=ID),
+        })
+
+        handler.finalize()
+
+        with h5py.File(self.h5_path, "r") as h5_file:
+            saved_pids = h5_file["initial_states/particle_ID"][:].tolist()
+            saved_parents = h5_file["initial_states/parent_ID"][:].tolist()
+            self.assertEqual(set(saved_pids), {200, 201})
+            self.assertEqual(dict(zip(saved_pids, saved_parents)), {200: -1, 201: 200})
+            self.assertIn(200, h5_file["interactions/Crystal/particle_ID"][:].tolist())
+            self.assertIn(201, h5_file["interactions/World/particle_ID"][:].tolist())
+
+    def test_history_assembler_unscored_family_freed_and_same_chunk_child_before_parent(self) -> None:
+        """
+        1. Деревья не зарегистрированных семей полностью освобождаются из _pid_to_tree сразу после смерти.
+        2. Порядок [потомок, родитель] внутри одного чанка INITIAL_STATES корректно связывает семью.
+        """
+        handler, crystal_id = self._build_history_handler(1024 * 1024)
+        self._attach_counting_writer(handler)
+
+        # Нескоренная семья 400 -> 401
+        handler.process_chunk(self._make_initial_chunk([400, 401], [-1, 400]))
+        handler.process_chunk(self._make_interaction_chunk([400, 401], [0, 0]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([400, 401], dtype=ID),
+        })
+        self.assertEqual(len(handler._pid_to_tree), 0)
+        self.assertEqual(len(handler._deferred_trees), 0)
+
+        # Потомок 301 идёт в чанке INITIAL_STATES раньше родителя 300; в кристалл попадает 301
+        handler.process_chunk(self._make_initial_chunk([301, 300], [300, -1]))
+        handler.process_chunk(self._make_interaction_chunk([300, 301], [0, crystal_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([300, 301], dtype=ID),
+        })
+        self.assertEqual(len(handler._pid_to_tree), 0)
+
+        handler.finalize()
+
+        with h5py.File(self.h5_path, "r") as h5_file:
+            saved_pids = set(h5_file["initial_states/particle_ID"][:].tolist())
+            self.assertEqual(saved_pids, {300, 301})
+
+    def test_history_assembler_save_initial_states_false_preserves_family_genealogy(self) -> None:
+        """
+        При save_initial_states=False HistoryAssemblerHandler не удерживает срезы начальных состояний
+        в памяти и не создаёт группу initial_states в HDF5, но корректно связывает генеалогию семьи
+        по (particle_ID, parent_ID) и сохраняет взаимодействия родителя вне детектора при регистрации потомка.
+        """
+        world = Volume(geometry=Box(1000.0, 1000.0, 1000.0), material=Material(name="Air"), name="World")
+        collimator = Volume(geometry=Box(400.0, 400.0, 20.0), material=Material(name="Pb"), name="Collimator")
+        crystal = Volume(geometry=Box(400.0, 400.0, 10.0), material=Material(name="NaI"), name="Crystal")
+        world.add_child(collimator)
+        world.add_child(crystal)
+
+        handler = HistoryAssemblerHandler(sensitive_volumes=[crystal], save_initial_states=False)
+        self._attach_counting_writer(handler)
+
+        flat_nodes = [vol for vol, _, _ in FlattenedScene(world).flat_list]
+        collimator_id = next(idx for idx, vol in enumerate(flat_nodes) if vol is collimator)
+        crystal_id = handler.target_volumes[0]
+
+        # Фоновая семья 500 -> 501 (не попала в детектор)
+        handler.process_chunk(self._make_initial_chunk([500, 501], [-1, 500]))
+        handler.process_chunk(self._make_interaction_chunk([500, 501], [collimator_id, 0]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([500, 501], dtype=ID),
+        })
+        self.assertEqual(len(handler._pid_to_tree), 0)
+
+        # Зарегистрированная семья: родитель 100 погиб в коллиматоре, потомок 101 попал в кристалл
+        handler.process_chunk(self._make_initial_chunk([100], [-1]))
+        self.assertEqual(len(handler._pid_to_tree[100].initial_slices), 0)
+        handler.process_chunk(self._make_interaction_chunk([100], [collimator_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([100], dtype=ID),
+            'pending_parent_ids': np.array([100], dtype=ID),
+        })
+
+        handler.process_chunk(self._make_initial_chunk([101], [100]))
+        self.assertEqual(len(handler._pid_to_tree[101].initial_slices), 0)
+        handler.process_chunk(self._make_interaction_chunk([101], [crystal_id]))
+        handler.process_chunk({
+            'type': ChunkType.DEAD_PARTICLES,
+            'data': np.array([101], dtype=ID),
+            'pending_parent_ids': np.empty(0, dtype=ID),
+        })
+
+        handler.finalize()
+
+        with h5py.File(self.h5_path, "r") as h5_file:
+            self.assertNotIn("initial_states", h5_file)
+            world_pids = set(h5_file["interactions/World/particle_ID"][:].tolist())
+            crystal_pids = set(h5_file["interactions/Crystal/particle_ID"][:].tolist())
+            self.assertEqual(world_pids, {100})
+            self.assertEqual(crystal_pids, {101})
 
 
 if __name__ == '__main__':

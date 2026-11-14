@@ -267,12 +267,13 @@ class SpectOrbitKinematicConstraint:
         - Стрелка Y (вдоль стола) -> смещение по высоте среза Z.
         """
         camera_half_thickness = self._resolve_camera_half_thickness(target_node)
-        raw_radius, initial_angle, initial_z, roll_angle = extract_orbit_parameters(
+        raw_radius, initial_orbit_angle, initial_z, roll_angle = extract_orbit_parameters(
             initial_matrix, half_thickness=camera_half_thickness
         )
         initial_radius = max(self._min_radius, raw_radius)
+        initial_angle = float(math.degrees(initial_orbit_angle)) % 360.0
 
-        orbit_angle = math.radians(initial_angle)
+        orbit_angle = float(initial_orbit_angle)
         radial_unit = np.array([math.cos(orbit_angle), math.sin(orbit_angle), 0.0], dtype=np.float64)
         tangent_unit = np.array([-math.sin(orbit_angle), math.cos(orbit_angle), 0.0], dtype=np.float64)
         axial_unit = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -310,9 +311,10 @@ class SpectOrbitKinematicConstraint:
 
         is_changed = True
         if target_node is not None and target_node.local_matrix is not None:
-            curr_r, curr_a, curr_z, _ = extract_orbit_parameters(
+            curr_r, curr_orbit_angle, curr_z, _ = extract_orbit_parameters(
                 target_node.local_matrix, half_thickness=camera_half_thickness
             )
+            curr_a = float(math.degrees(curr_orbit_angle)) % 360.0
             if action == 'radial':
                 is_changed = abs(new_radius - curr_r) > 1e-4
             elif action == 'tangential':
@@ -325,7 +327,7 @@ class SpectOrbitKinematicConstraint:
         else:
             new_matrix = compute_orbit_matrix(
                 radius=new_radius,
-                angle=new_angle,
+                angle=float(math.radians(new_angle)),
                 z=new_z,
                 half_thickness=camera_half_thickness,
                 roll=roll_angle,
@@ -426,10 +428,11 @@ class SpectOrbitKinematicConstraint:
             default_angle = 0.0
             default_z = 0.0
             if camera_node is not None and camera_node.local_matrix is not None:
-                _, default_angle, default_z, _ = extract_orbit_parameters(
+                _, default_orbit_angle, default_z, _ = extract_orbit_parameters(
                     camera_node.local_matrix,
                     half_thickness=self._resolve_camera_half_thickness(camera_node),
                 )
+                default_angle = float(math.degrees(default_orbit_angle)) % 360.0
 
             self.spect_manipulator.set_orbit_parameters(
                 radius=float(new_radius),
@@ -475,14 +478,15 @@ class SpectOrbitKinematicConstraint:
                         if sibling is not target_node:
                             sib_offset = head_angles[sibling_idx] if sibling_idx < len(head_angles) else (360.0 / len(sibling_cameras)) * sibling_idx
                             target_sib_angle = (base_start_angle + sib_offset) % 360.0
-                            sib_r, sib_angle, sib_z, sib_roll = extract_orbit_parameters(
+                            sib_r, sib_orbit_angle, sib_z, sib_roll = extract_orbit_parameters(
                                 sibling.local_matrix, half_thickness=sibling.half_thickness
                             )
+                            sib_angle = float(math.degrees(sib_orbit_angle)) % 360.0
                             sibling_radius = max(self._min_radius, sib_r)
                             if abs((sib_angle - target_sib_angle + 180.0) % 360.0 - 180.0) > 1e-4:
                                 sibling.local_matrix = compute_orbit_matrix(
                                     radius=sibling_radius,
-                                    angle=target_sib_angle,
+                                    angle=float(math.radians(target_sib_angle)),
                                     z=sib_z,
                                     half_thickness=sibling.half_thickness,
                                     roll=sib_roll,
@@ -626,7 +630,7 @@ class CameraMountKinematicConstraint(SpectOrbitKinematicConstraint):
         )
         initial_radius = max(self._min_radius, raw_radius)
 
-        orbit_angle = math.radians(initial_angle)
+        orbit_angle = float(initial_angle)
         radial_unit = np.array([math.cos(orbit_angle), math.sin(orbit_angle), 0.0], dtype=np.float64)
         tangent_unit = np.array([-math.sin(orbit_angle), math.cos(orbit_angle), 0.0], dtype=np.float64)
         axial_unit = np.array([0.0, 0.0, 1.0], dtype=np.float64)

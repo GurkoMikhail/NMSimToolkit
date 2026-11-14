@@ -27,6 +27,7 @@ from core.physics.physics_buffer import PhysicsBuffer
 from core.physics.physics_kernels import (
     _compute_log_energy_and_bin,
     _get_macroscopic_cross_sections,
+    _get_woodcock_majorant_lac,
 )
 from core.transport.propagator import ParticlePropagator
 from core.transport.simulation_managers import SimulationManager
@@ -37,6 +38,7 @@ from core.transport.transport_kernels import (
     _get_random_double,
     _push_first_interacting_to_initial_state_kernel,
     call_cfunc_ptr,
+    finalize_step_kernel,
 )
 from settings.database_setting import attenuation_database
 from settings.processes_settings import processes_list
@@ -169,6 +171,7 @@ def _make_telemetry_transport_kernel(mapped_process_ids: NDArray[Index]) -> Any:
         process_lacs = transport_buffer.process_lacs
         material_bank = physics_buffer.material_bank
         majorant_material_map = physics_buffer.majorant_material_map
+        woodcock_majorant_bank = physics_buffer.woodcock_majorant_bank
         woodcock_function_pointers = physics_buffer.woodcock_function_pointers
 
         for particle_slot in range(num_particles):
@@ -178,19 +181,24 @@ def _make_telemetry_transport_kernel(mapped_process_ids: NDArray[Index]) -> Any:
                 process_ids[p_idx] = -1
                 continue
 
-            majorant_mat_id = majorant_material_map[current_vol]
             cfunc_addr = woodcock_function_pointers[current_vol]
             particle_energy = state.energy[p_idx]
             log_e, log_bin = _compute_log_energy_and_bin(particle_energy, material_bank)
 
             counters[8] += 1
-            _get_macroscopic_cross_sections(
-                particle_energy, log_e, log_bin, majorant_mat_id, material_bank, process_lacs
-            )
-
-            majorant_lac = Float(0.0)
-            for proc_idx in range(num_processes):
-                majorant_lac = Float(majorant_lac + process_lacs[proc_idx])
+            if cfunc_addr != 0:
+                majorant_lac = _get_woodcock_majorant_lac(
+                    particle_energy, log_e, log_bin, current_vol, woodcock_majorant_bank
+                )
+                majorant_mat_id = Index(-1)
+            else:
+                majorant_mat_id = majorant_material_map[current_vol]
+                _get_macroscopic_cross_sections(
+                    particle_energy, log_e, log_bin, majorant_mat_id, material_bank, process_lacs
+                )
+                majorant_lac = Float(0.0)
+                for proc_idx in range(num_processes):
+                    majorant_lac = Float(majorant_lac + process_lacs[proc_idx])
 
             free_path = _generate_free_path(majorant_lac, rng_ctx)
 
@@ -382,7 +390,14 @@ def collect_transport_telemetry(
                     manager.rng_ctx,
                 )
 
-        manager._apply_invalidators(active_indices)
+        finalize_step_kernel(
+            manager.bank,
+            active_indices,
+            manager.min_energy,
+            manager.data_buffer.initial_states,
+            manager.data_buffer.escaped_particles,
+            manager.data_buffer.dead_particles,
+        )
         manager.step_count += 1
 
     return TransportTelemetryMetrics(

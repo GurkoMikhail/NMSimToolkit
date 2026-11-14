@@ -10,11 +10,11 @@
 
 1. **[Архитектура расчетного ядра (`core_architecture.md`)](core_architecture.md)**
    * Data-Oriented Design (DoD) и упаковка частиц в Structure of Arrays (SoA);
-   * Разделение горячих (`ParticleState`) и холодных данных (`InitialStateBuffer`);
-   * Трассировка Вудкока (Woodcock Tracking) по мажорантному материалу объема (`majorant_material_map`, определяемому максимумом $Z_{\text{eff}} \cdot \rho$) и аналитический RayCasting периодических коллиматоров (`PeriodicHexPrism` в `DirectParallelCollimator`);
-   * Компиляция плоской геометрии (`GeometryCompiler`), источников (`SourceCompiler`, `Source`, `PointSource`) и физических таблиц (`PhysicsCompiler`, включая CSR-состав элементов `ElementCSR` с нормированными парциальными долями сечений элементов `element_partial_fractions` на сетке `MaterialBank` для физически точного выбора атомного номера $Z$);
+   * Разделение горячих (`ParticleState`) и холодных данных (`InitialStateBuffer`), единое `@njit`-ядро финализации шага (`finalize_step_kernel`);
+   * Трассировка Вудкока (Woodcock Tracking) по точной поточечной огибающей суммарного макроскопического сечения объема (`WoodcockMajorantBank`) и аналитический RayCasting периодических коллиматоров (`PeriodicHexPrism` в `DirectParallelCollimator`);
+   * Компиляция плоской геометрии (`GeometryCompiler`), композиционных источников (`SourceCompiler`, `Source`, иерархия `ParticleSource`: `PrimarySource`, `SecondarySource`) и физических таблиц (`PhysicsCompiler`: CSR-состав элементов `ElementCSR` с парциальными долями сечений `element_partial_fractions` и банк атомной релаксации `AtomicRelaxationBank` на базе `NIST XCOM + EPDL2017 + EADL`);
    * Паспортные метаданные протокола исследования (`SourceMetadataConfig` в `BaseProtocolConfig.metadata`), независимые уровни логирования (`file_level`, `console_level` в `LoggingConfig`) и строгий `Roundtrip`-инвариант конфигурации;
-   * Асинхронный конвейер записи взаимодействий (`DataManager`) в HDF5.
+   * Асинхронный конвейер записи взаимодействий (`DataManager`) в HDF5 с причинно-следственной сборкой деревьев историй по `parent_ID` (`HistoryAssemblerHandler`).
 
 2. **[Архитектура графического интерфейса (`gui_architecture.md`)](gui_architecture.md)**
    * Паттерн MVVM (Model-View-ViewModel), обобщенный `NodeViewModel[TCoreNode]` и медиаторы сессий (`SceneViewportController`, `OrchestratorSession`);
@@ -40,4 +40,5 @@
 * **[`plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)** — План реализации точных сечений NIST XCOM с краями поглощения, $\mathcal{O}(1)$ лог-индекса, выбора элемента-мишени по парциальным сечениям и генерации первичных частиц (Vose's Alias, `@njit`-инжектор, пуассоновский поток).
 * **[`plans/simulation_resume_and_accumulation_plan.md`](plans/simulation_resume_and_accumulation_plan.md)** — План механизма предварительного сканирования HDF5 и побитово идентичного досчёта симуляции (`Stateful Resume`).
 * **[`plans/composable_sources_and_secondary_radiation_plan.md`](plans/composable_sources_and_secondary_radiation_plan.md)** — Архитектурная спецификация и план перехода к композиционной модели источников (`SpatialDistribution` + `RadiationChannel` для $\gamma, \beta^\pm, \alpha$) и буферизованному вторичному источнику (`SecondarySource`, `SecondaryActivationBuffer`, `AtomicRelaxationBank`).
+* **[`plans/physics_core_refinement_plan.md`](plans/physics_core_refinement_plan.md)** — Пофазовый план оздоровления физического ядра по итогам ревью: точная суммарная мажоранта ВудКока, подоболочечные сечения `EPDL` и полный причинный каскад релаксации $K \to L \to M \to N$, LIFO-буфер вторичных частиц, генеалогия историй в `HistoryAssemblerHandler`, ленивая загрузка БД и точечные оптимизации без потери читаемости.
 

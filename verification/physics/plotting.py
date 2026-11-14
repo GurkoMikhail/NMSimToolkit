@@ -322,7 +322,7 @@ def plot_exp04_energy_partition_and_atomic_relaxation(
     energy_bins_centers: NDArray[np.float64],
     hist_local_absorption: NDArray[np.float64],
     hist_collision_kerma: NDArray[np.float64],
-    hist_coupled_dose: NDArray[np.float64],
+    hist_coupled_dose: NDArray[np.float64] | None,
     subshell_energies: NDArray[np.float64],
     subshell_curves: list[tuple[str, NDArray[np.float64], NDArray[np.float64]]],
     fluorescence_labels: list[str],
@@ -336,7 +336,7 @@ def plot_exp04_energy_partition_and_atomic_relaxation(
         energy_bins_centers: Центры бинов локального энерговыделения E_dep [МэВ].
         hist_local_absorption: Распределение E_dep в режиме Local Absorption.
         hist_collision_kerma: Распределение E_dep в режиме Collision Kerma.
-        hist_coupled_dose: Распределение E_dep в режиме Coupled Dose.
+        hist_coupled_dose: Опциональное распределение E_dep в режиме Coupled Dose.
         subshell_energies: Энергии фотонов вокруг краев поглощения Pb [МэВ].
         subshell_curves: Список кортежей (имя подоболочки, доля MC, доля EADL).
         fluorescence_labels: Подписи выходов флуоресценции и линий релаксации (I, Pb).
@@ -367,15 +367,16 @@ def plot_exp04_energy_partition_and_atomic_relaxation(
         drawstyle="steps-mid",
         label="Collision Kerma ($T_{e}=\\infty, T_{\\gamma}=0$)",
     )
-    ax_part.semilogy(
-        display_e,
-        np.maximum(hist_coupled_dose, 0.5),
-        color="#2ca02c",
-        linewidth=1.15,
-        alpha=0.88,
-        drawstyle="steps-mid",
-        label="Coupled Dose ($T_{e}=0, T_{\\gamma}=0$)",
-    )
+    if hist_coupled_dose is not None:
+        ax_part.semilogy(
+            display_e,
+            np.maximum(hist_coupled_dose, 0.5),
+            color="#2ca02c",
+            linewidth=1.15,
+            alpha=0.88,
+            drawstyle="steps-mid",
+            label="Coupled Dose ($T_{e}=0, T_{\\gamma}=0$)",
+        )
     spectral_landmarks: list[tuple[float, str, str, float]] = [
         (13.04, "Pb $L$-остаток", "#2ca02c", 1.5e5),
         (49.82, "Край Комптона", "#444444", 7.5e3),
@@ -480,7 +481,7 @@ def plot_exp05_secondary_source_and_escape_peaks(
         linestyle="none",
         marker="o",
         markersize=4.5,
-        label="MC `_sample_secondary_emission_time`",
+        label="MC атомной релаксации",
     )
     ax_time.set_title("Кинетика распада метастабильного уровня ($T_{1/2} > 0$)")
     ax_time.set_xlabel("Задержка эмиссии $\\Delta t$, нс")

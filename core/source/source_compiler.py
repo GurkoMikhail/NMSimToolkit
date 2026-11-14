@@ -8,7 +8,7 @@ from typing import List, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from core.other.typing_definitions import Float, Index, Species
+from core.other.typing_definitions import Float, Index, ParticleSpecies, Species
 from core.scene.nodes import CompositeNode, SpatialNode
 from core.source.source_buffer import (
     SourceBuffer,
@@ -81,6 +81,12 @@ class SourceCompiler:
         spectrum_type = np.empty(total_channels, dtype=Index)
         spectrum_offsets = np.zeros(total_channels + 1, dtype=Index)
 
+        has_continuous = any(
+            isinstance(channel.spectrum, ContinuousSpectrum)
+            for source in active_sources
+            for channel in source.channels
+        )
+
         line_energy_parts: List[NDArray[Float]] = []
         line_grid_high_parts: List[NDArray[Float]] = []
         line_pdf_ratio_parts: List[NDArray[Float]] = []
@@ -130,6 +136,12 @@ class SourceCompiler:
             src_decay = Float(source.decay_constant)
 
             for channel in source.channels:
+                if channel.species != ParticleSpecies.PHOTON:
+                    raise ValueError(
+                        f"Источник '{source.name}' содержит неподдерживаемый канал излучения "
+                        f"с типом частиц {channel.species.name}: до реализации транспорта заряженных "
+                        f"частиц поддерживается только ParticleSpecies.PHOTON."
+                    )
                 spatial_type[ch_cursor] = src_spatial_type
                 local_to_global[ch_cursor, :, :] = g_mat
                 voxel_range[ch_cursor, 0] = src_vox_start
@@ -152,8 +164,9 @@ class SourceCompiler:
                     num_lines = Index(spec.line_energy.shape[0])
                     spectrum_offsets[ch_cursor + 1] = spectrum_offsets[ch_cursor] + num_lines
                     line_energy_parts.append(spec.line_energy)
-                    line_grid_high_parts.append(spec.line_energy)
-                    line_pdf_ratio_parts.append(np.ones(int(num_lines), dtype=Float))
+                    if has_continuous:
+                        line_grid_high_parts.append(spec.line_energy)
+                        line_pdf_ratio_parts.append(np.ones(int(num_lines), dtype=Float))
                     line_prob_parts.append(spec.line_prob)
                     line_alias_parts.append(spec.line_alias)
                 elif isinstance(spec, ContinuousSpectrum):
@@ -197,8 +210,12 @@ class SourceCompiler:
             spectrum_type=spectrum_type,
             spectrum_offsets=spectrum_offsets,
             line_energy=np.concatenate(line_energy_parts),
-            line_grid_high=np.concatenate(line_grid_high_parts),
-            line_pdf_ratio=np.concatenate(line_pdf_ratio_parts),
+            line_grid_high=(
+                np.concatenate(line_grid_high_parts) if has_continuous else np.empty(0, dtype=Float)
+            ),
+            line_pdf_ratio=(
+                np.concatenate(line_pdf_ratio_parts) if has_continuous else np.empty(0, dtype=Float)
+            ),
             line_prob=np.concatenate(line_prob_parts),
             line_alias=np.concatenate(line_alias_parts),
             cos_theta_min=cos_theta_min,

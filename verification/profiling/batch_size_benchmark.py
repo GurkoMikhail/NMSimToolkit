@@ -27,6 +27,7 @@ from core.transport.simulation_managers import (
 from core.transport.transport_buffer import TransportBuffer
 from core.transport.transport_kernels import (
     _push_first_interacting_to_initial_state_kernel,
+    finalize_step_kernel,
 )
 from settings.database_setting import attenuation_database
 from settings.processes_settings import processes_list
@@ -259,16 +260,15 @@ def run_single_batch_size_benchmark(
                     manager.bank,
                     manager.source_buffer,
                     Float(np.inf),
-                    manager.t_ref,
-                    manager.t_last,
-                    manager.pending_arrival_time,
+                    manager.primary_source.t_ref,
+                    manager.primary_source.t_last,
+                    manager.primary_source.pending_arrival_time,
                     manager.rng_ctx,
                     Index(num_to_inject),
                     Index(0),
                 )
-                manager.t_last = Float(new_t_last)
-                manager.pending_arrival_time = Float(new_pending)
-                manager.global_timer = manager.t_last
+                manager.primary_source.t_last = Float(new_t_last)
+                manager.primary_source.pending_arrival_time = Float(new_pending)
                 if int(injected_cnt) > 0:
                     replenish_steps += 1
                     did_inject = True
@@ -357,12 +357,19 @@ def run_single_batch_size_benchmark(
                 )
                 step_proc_ns += time.perf_counter_ns() - t_proc0
 
-        # 6. Инвалидация и сбор вылетевших частиц
+        # 6. Финализация шага и сбор вылетевших частиц
         t0 = time.perf_counter_ns()
-        dead_indices = manager._apply_invalidators(active_indices)
-        dead_count = int(dead_indices.size)
+        dead_count = int(
+            finalize_step_kernel(
+                manager.bank,
+                active_indices,
+                manager.min_energy,
+                manager.data_buffer.initial_states,
+                manager.data_buffer.escaped_particles,
+                manager.data_buffer.dead_particles,
+            )
+        )
         if dead_count > 0:
-            manager._record_finished_histories(dead_indices)
             while not manager.queue.empty():
                 manager.queue.get_nowait()
         manager._check_no_overflow()

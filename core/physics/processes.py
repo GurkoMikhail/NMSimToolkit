@@ -1,6 +1,6 @@
 """
 Модуль классов физических процессов взаимодействия излучения с веществом (фотоэффект,
-комптоновское и когерентное рассеяние, рождение пар) для SoA-архитектуры.
+комптоновское и когерентное рассеяние) для SoA-архитектуры.
 """
 
 from abc import ABC
@@ -13,7 +13,6 @@ from core.materials.attenuation_database import AttenuationDataBase
 from core.materials.attenuation_functions import AttenuationFunction
 from core.other.typing_definitions import Float, Index, ParticleSpecies, ProcessID, ProcessType
 from core.particles.particles import ParticleBank
-from core.particles.particles_kernels import update_navigation_state_rotate_kernel
 from core.physics.interaction_buffers import (
     InteractionBuffer,
     RNGContext,
@@ -33,8 +32,6 @@ class Process(ABC):
 
     process_id: Optional[ProcessID] = None
     process_col_idx: Index = Index(0)
-    invalidates_navigation: bool = False
-    rng: np.random.Generator
     _energy_range: NDArray[Float]
     attenuation_function: AttenuationFunction
     attenuation_database: AttenuationDataBase
@@ -43,14 +40,12 @@ class Process(ABC):
     def __init__(
         self,
         attenuation_database: Optional[AttenuationDataBase] = None,
-        rng: Optional[np.random.Generator] = None,
         process_col_idx: Index = Index(0),
     ) -> None:
         """Инициализирует физический процесс и строит функцию ослабления на сетке энергий."""
         self.attenuation_database = (
             settings.attenuation_database if attenuation_database is None else attenuation_database
         )
-        self.rng = np.random.default_rng() if rng is None else rng
         self.process_col_idx = Index(process_col_idx)
         self._energy_range = np.copy(self.attenuation_database.energy_range)
         self._construct_attenuation_function()
@@ -96,7 +91,7 @@ class Process(ABC):
         """Применяет Numba-ядро процесса к выбранным частицам и обновляет состояние навигации."""
         col_idx = self.process_col_idx if process_col_idx is None else Index(process_col_idx)
         resolved_act_buf = (
-            SecondaryActivationBuffer.allocate(0) if activation_buffer is None else activation_buffer
+            SecondaryActivationBuffer.disabled() if activation_buffer is None else activation_buffer
         )
         self._kernel(
             bank,
@@ -108,8 +103,6 @@ class Process(ABC):
             rng_ctx,
             col_idx,
         )
-        if self.invalidates_navigation:
-            update_navigation_state_rotate_kernel(bank.navigation_state, target_indices)
 
 
 class PhotoelectricEffect(Process):
@@ -120,10 +113,9 @@ class PhotoelectricEffect(Process):
     def __init__(
         self,
         attenuation_database: Optional[Any] = None,
-        rng: Optional[np.random.Generator] = None,
         process_col_idx: Index = Index(0),
     ) -> None:
-        super().__init__(attenuation_database, rng, process_col_idx=process_col_idx)
+        super().__init__(attenuation_database, process_col_idx=process_col_idx)
         self._kernel = make_photoelectric_kernel(self.process_id)
 
 
@@ -131,38 +123,28 @@ class CoherentScattering(Process):
     """Когерентное (рэлеевское) рассеяние фотонов."""
 
     process_id = ProcessID(ProcessType.COHERENT)
-    invalidates_navigation = True
 
     def __init__(
         self,
         attenuation_database: Optional[Any] = None,
-        rng: Optional[np.random.Generator] = None,
         process_col_idx: Index = Index(0),
     ) -> None:
-        super().__init__(attenuation_database, rng, process_col_idx=process_col_idx)
+        super().__init__(attenuation_database, process_col_idx=process_col_idx)
         self._kernel = make_coherent_kernel(self.process_id)
 
 
-class ComptonScattering(CoherentScattering):
+class ComptonScattering(Process):
     """Некогерентное (комптоновское) рассеяние фотонов на электронах оболочки."""
 
     process_id = ProcessID(ProcessType.COMPTON)
-    invalidates_navigation = True
 
     def __init__(
         self,
         attenuation_database: Optional[Any] = None,
-        rng: Optional[np.random.Generator] = None,
         process_col_idx: Index = Index(0),
     ) -> None:
-        super().__init__(attenuation_database, rng, process_col_idx=process_col_idx)
+        super().__init__(attenuation_database, process_col_idx=process_col_idx)
         self._kernel = make_compton_kernel(self.process_id)
-
-
-class PairProduction(Process):
-    """Образование электрон-позитронных пар в поле ядра."""
-
-    process_id = ProcessID(ProcessType.PAIR_PRODUCTION)
 
 
 def get_process_mapping() -> dict[int, str]:
@@ -195,7 +177,6 @@ __all__ = [
     "PhotoelectricEffect",
     "CoherentScattering",
     "ComptonScattering",
-    "PairProduction",
     "get_process_mapping",
     "get_species_mapping",
 ]

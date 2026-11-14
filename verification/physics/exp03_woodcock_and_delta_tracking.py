@@ -24,7 +24,6 @@
 """
 from __future__ import annotations
 
-from collections import namedtuple
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -644,12 +643,11 @@ def _get_or_register_tungsten_material() -> Material:
         return tungsten_mat
 
     max_id = max((mat.ID for mat in mat_db.values()), default=0)
-    w_comp_cls = namedtuple("CompositionW", ["W"])
     tungsten_mat = Material(
         name="W",
         type="Elemental media",
         density=Float(19.3 * units.g / units.cm3),
-        composition=w_comp_cls(W=Float(1.0)),
+        composition=MappingProxyType({"W": Float(1.0)}),
         ZtoA_ratio=Float(74.0 / 183.84),
         ID=max_id + 50,
     )
@@ -1280,12 +1278,8 @@ def _run_phantom_beam_transport(
     )
     secondary_source = SecondarySource(
         activation_buffer=SecondaryActivationBuffer.allocate(
-            capacity=batch_size * 3,
-            enable_atomic_relaxation=True,
-            photon_production_cut=Float(1.0 * units.keV),
-            electron_production_cut=Float(np.inf),
+            capacity=batch_size * 4,
         ),
-        relaxation_bank=physics_buffer.relaxation_bank,
         stop_time=Float(np.inf),
     )
 

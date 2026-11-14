@@ -35,7 +35,7 @@ from numpy.typing import NDArray
 
 from core.other.typing_definitions import Charge, Float
 from core.particles.kinematic_state import KinematicState
-from core.particles.particles_kernels import rotate_kernel
+from core.particles.particles_kernels import _rotate_particle
 from core.physics.g4coherent import _generate_coherent_theta_scalar
 from core.physics.g4compton import (
     _calculate_compton_energy_deposit_scalar,
@@ -854,12 +854,19 @@ def _run_coherent_indicatrix_audit(
     return metrics, plot_curves, holm_passed, min_pval
 
 
+@njit(cache=True)
+def _rotate_batch_for_audit(state, target_indices, thetas, phis) -> None:
+    """Локальная пакетная обёртка вокруг _rotate_particle для верификации 3D-поворота."""
+    for idx in range(target_indices.shape[0]):
+        _rotate_particle(state, target_indices[idx], thetas[idx], phis[idx])
+
+
 def _run_rotation_and_phi_audit(
     num_phi_samples: int,
     rng: np.random.Generator,
     rng_ctx: RNGContext,
 ) -> tuple[RotationAndAzimuthMetric, NDArray[np.float64], NDArray[np.float64]]:
-    """Проверяет равномерность phi, восстановление азимута в 3D-повороте rotate_kernel и изотропизацию."""
+    """Проверяет равномерность phi, восстановление азимута в 3D-повороте _rotate_particle и изотропизацию."""
     raw_phi = np.asarray(_sample_phi_batch(num_phi_samples, rng_ctx), dtype=np.float64)
     phi_in_native_range = bool(np.all((raw_phi >= -math.pi) & (raw_phi < math.pi)))
 
@@ -880,7 +887,7 @@ def _run_rotation_and_phi_audit(
     plot_phi_counts, _ = np.histogram(shifted_phi, bins=plot_phi_edges)
     phi_density_mc = (plot_phi_counts.astype(np.float64) / float(num_phi_samples)) / phi_widths
 
-    # 1. Аудит однократного 3D-поворота rotate_kernel на 10^5 единичных векторах (включая полюса |d_{0,z}| = 1)
+    # 1. Аудит однократного 3D-поворота _rotate_particle на 10^5 единичных векторах (включая полюса |d_{0,z}| = 1)
     num_vectors = 100_000
     num_singular = 10_000
     num_regular = num_vectors - num_singular
@@ -918,7 +925,7 @@ def _run_rotation_and_phi_audit(
     scatter_phis = rng.uniform(-math.pi, math.pi, size=num_vectors).astype(Float)
     target_indices = np.arange(num_vectors, dtype=np.int64)
 
-    rotate_kernel(state, target_indices, scatter_thetas, scatter_phis)
+    _rotate_batch_for_audit(state, target_indices, scatter_thetas, scatter_phis)
 
     rot_x = np.asarray(state.direction.x, dtype=np.float64)
     rot_y = np.asarray(state.direction.y, dtype=np.float64)
@@ -963,7 +970,7 @@ def _run_rotation_and_phi_audit(
 
     for _ in range(chain_steps):
         step_phis = rng.uniform(-math.pi, math.pi, size=chain_particles).astype(Float)
-        rotate_kernel(chain_state, chain_indices, fixed_step_thetas, step_phis)
+        _rotate_batch_for_audit(chain_state, chain_indices, fixed_step_thetas, step_phis)
 
     mean_dir_x = float(np.mean(chain_state.direction.x))
     mean_dir_y = float(np.mean(chain_state.direction.y))
@@ -1047,7 +1054,7 @@ def run_exp02_scattering_indicatrices_and_kinematics(
         )
     )
 
-    # 4. Равномерность азимутального угла phi, восстановление азимута и 3D-поворот rotate_kernel
+    # 4. Равномерность азимутального угла phi, восстановление азимута и 3D-поворот _rotate_particle
     rotation_metric, phi_centers, phi_density_mc = _run_rotation_and_phi_audit(
         num_phi_samples=num_mc_samples,
         rng=rng,

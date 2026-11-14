@@ -66,6 +66,9 @@ class AttenuationFunction(Dict[Material, Tuple[NDArray[Float], NDArray[Float]]])
     """
 
     name: str
+    _attenuation_database: Dict[Material, Any]
+    _process_name: str
+    _energy_range: NDArray[Float]
 
     def __init__(self, process: Any, attenuation_database: Dict[Material, Any], kind: str = 'log-log') -> None:
         super().__init__()
@@ -81,21 +84,53 @@ class AttenuationFunction(Dict[Material, Tuple[NDArray[Float], NDArray[Float]]])
             )
 
         self.name = f"{self.__class__.__name__}Of{process.name}"
+        self._attenuation_database = attenuation_database
+        self._process_name = process.name
+        self._energy_range = energy_range
+
         for material, attenuation_data in attenuation_database.items():
-            energy = np.copy(attenuation_data['Energy'])
-            attenuation_coefficient = attenuation_data['Coefficient'][process.name] * material.density
-            lower_limit = int(np.searchsorted(energy, energy_range[0], side='left'))
-            upper_limit = int(np.searchsorted(energy, energy_range[1], side='right'))
+            self[material] = self._slice_material_table(material, attenuation_data)
+
+    def _slice_material_table(
+        self,
+        material: Material,
+        attenuation_data: Any,
+    ) -> Tuple[NDArray[Float], NDArray[Float]]:
+        """Обрезает таблицу LAC материала по энергетическому диапазону процесса с сохранением краев."""
+        energy = np.copy(attenuation_data['Energy'])
+        attenuation_coefficient = attenuation_data['Coefficient'][self._process_name] * material.density
+        if len(energy) > 0:
+            lower_limit = max(0, int(np.searchsorted(energy, self._energy_range[0], side='right')) - 1)
+            while lower_limit > 0 and energy[lower_limit - 1] == energy[lower_limit]:
+                lower_limit -= 1
+            upper_limit = min(len(energy), int(np.searchsorted(energy, self._energy_range[1], side='left')) + 1)
+            while upper_limit < len(energy) and energy[upper_limit] == energy[upper_limit - 1]:
+                upper_limit += 1
             energy = energy[lower_limit:upper_limit]
             attenuation_coefficient = attenuation_coefficient[lower_limit:upper_limit]
 
-            if energy.size < 2:
-                raise ValueError(
-                    f"После обрезки по диапазону {energy_range} сетка материала '{material.name}' "
-                    f"содержит менее 2 узлов ({energy.size})."
-                )
+        if energy.size < 2:
+            raise ValueError(
+                f"После обрезки по диапазону {self._energy_range} сетка материала '{material.name}' "
+                f"содержит менее 2 узлов ({energy.size})."
+            )
 
-            self.update({material: (np.ascontiguousarray(energy), np.ascontiguousarray(attenuation_coefficient))})
+        return (np.ascontiguousarray(energy), np.ascontiguousarray(attenuation_coefficient))
+
+    def __contains__(self, key: object) -> bool:
+        """Проверяет доступность таблицы ослабления для материала с учетом ленивой базы данных."""
+        if super().__contains__(key):
+            return True
+        return key in self._attenuation_database
+
+    def __missing__(self, material: Material) -> Tuple[NDArray[Float], NDArray[Float]]:
+        """Лениво извлекает, обрезает и кэширует таблицу LAC материала по первому запросу."""
+        if material not in self._attenuation_database:
+            raise KeyError(material)
+        attenuation_data = self._attenuation_database[material]
+        sliced = self._slice_material_table(material, attenuation_data)
+        self[material] = sliced
+        return sliced
 
     @overload
     def __call__(self, material: Material, energy: Union[float, Float]) -> Float: ...

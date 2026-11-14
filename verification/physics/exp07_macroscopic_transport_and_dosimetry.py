@@ -443,25 +443,34 @@ def _compute_first_order_fluorescence_albedo_theory(
     if shell_end <= shell_start:
         return 0.0
 
-    # Находим K-оболочку (subshell_designator == 1) и ее долю ионизации при E_0
-    k_shell_idx = -1
-    total_open_jump_weight = 0.0
-    k_shell_jump_weight = 0.0
-    prev_cum_weight = 0.0
-    for s_idx in range(shell_start, shell_end):
-        cum_weight = float(relax_bank.jump_cumulative_weight[s_idx])
-        shell_weight = max(0.0, cum_weight - prev_cum_weight)
-        prev_cum_weight = cum_weight
-        if float(relax_bank.binding_energy[s_idx]) <= float(beam_energy):
-            total_open_jump_weight += shell_weight
-            if int(relax_bank.subshell_designator[s_idx]) == 1:
-                k_shell_idx = s_idx
-                k_shell_jump_weight = shell_weight
-
-    if k_shell_idx < 0 or total_open_jump_weight <= 0.0:
+    # Находим K-оболочку (последняя в упорядоченном по возрастанию binding_energy списке) и ее долю при E_0
+    num_shells = shell_end - shell_start
+    k_shell_idx = shell_end - 1
+    if float(relax_bank.binding_energy[k_shell_idx]) > float(beam_energy):
         return 0.0
 
-    k_shell_prob = k_shell_jump_weight / total_open_jump_weight
+    g_start = int(relax_bank.elem_grid_offsets[atomic_z])
+    g_end = int(relax_bank.elem_grid_offsets[atomic_z + 1])
+    p_start = int(relax_bank.elem_prob_offsets[atomic_z])
+    n_grid = g_end - g_start
+    if n_grid < 2:
+        return 0.0
+
+    e_grid = relax_bank.elem_energy_grid[g_start:g_end]
+    log_e_grid = relax_bank.elem_log_energy_grid[g_start:g_end]
+    lo_idx = int(np.searchsorted(e_grid, float(beam_energy), side="right")) - 1
+    lo_idx = max(0, min(lo_idx, n_grid - 2))
+    hi_idx = lo_idx + 1
+    log_lo = float(log_e_grid[lo_idx])
+    log_hi = float(log_e_grid[hi_idx])
+    t_interp = 0.0 if log_hi <= log_lo else (float(np.log(beam_energy)) - log_lo) / (log_hi - log_lo)
+    k_local = num_shells - 1
+    k_frac_lo = float(relax_bank.subshell_fraction[p_start + lo_idx * num_shells + k_local])
+    k_frac_hi = float(relax_bank.subshell_fraction[p_start + hi_idx * num_shells + k_local])
+    k_shell_prob = max(0.0, k_frac_lo + t_interp * (k_frac_hi - k_frac_lo))
+    if k_shell_prob <= 0.0:
+        return 0.0
+
     fluor_yield_k = float(relax_bank.fluorescence_yield[k_shell_idx])
 
     line_start = int(relax_bank.line_offsets[k_shell_idx])

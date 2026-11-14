@@ -155,8 +155,8 @@ class ParametricParallelCollimator(WoodcockParametricVolume):
         """
         current_ancestor = self.parent
         while current_ancestor is not None:
-            if isinstance(current_ancestor, Volume) and current_ancestor.material is not None:
-                return current_ancestor.material
+            if isinstance(current_ancestor, Volume) and current_ancestor.ambient_material is not None:
+                return current_ancestor.ambient_material
             current_ancestor = current_ancestor.parent
         if "Vacuum" in settings.material_database:
             vacuum_mat: Material = settings.material_database["Vacuum"]
@@ -244,38 +244,6 @@ class ParametricParallelCollimator(WoodcockParametricVolume):
 
         raise NotImplementedError(
             f"Форма каналов '{self._hole_shape.value}' еще не реализована для Numba-компиляции."
-        )
-
-    def _parametric_function(self, position: Vector3D) -> Tuple[NDArray[np.bool_], Material]:
-        """Векторизованное определение попадания массива точек в каналы коллиматора."""
-        effective_hole_material = self._resolve_hole_material()
-
-        if self._hole_shape == CollimatorHoleShape.HEXAGONAL:
-            def is_in_hex_vectorized(delta_x: NDArray[Float], delta_y: NDArray[Float]) -> NDArray[np.bool_]:
-                res: NDArray[np.bool_] = (delta_x <= self._hex_bound) * (
-                    self._hex_slope * delta_y + delta_x / 4.0 <= self._hex_bound_half
-                )
-                return res
-
-            position_2d = np.mod(position[:, :2], self._period)
-            position_2d = np.abs(position_2d - self._corner)
-            collimated = is_in_hex_vectorized(position_2d[:, 0], position_2d[:, 1])
-
-            position_remaining = np.abs(position_2d[~collimated] - self._corner)
-            collimated[~collimated] = is_in_hex_vectorized(position_remaining[:, 0], position_remaining[:, 1])
-            return collimated, effective_hole_material
-
-        elif self._hole_shape == CollimatorHoleShape.SQUARE:
-            coordinates_xy = position[:, :2]
-            cell_offsets = np.mod(coordinates_xy + self._square_half_period, self._square_period) - self._square_half_period
-            is_in_square_hole: NDArray[np.bool_] = (
-                (np.abs(cell_offsets[:, 0]) < self._square_half_hole)
-                & (np.abs(cell_offsets[:, 1]) < self._square_half_hole)
-            )
-            return is_in_square_hole, effective_hole_material
-
-        raise NotImplementedError(
-            f"Форма каналов '{self._hole_shape.value}' еще не реализована в параметрической функции."
         )
 
 

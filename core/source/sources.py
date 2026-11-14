@@ -210,20 +210,17 @@ class DiscreteSpectrum(EnergySpectrum):
     line_alias: NDArray[np.int32] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if not self.lines:
+        if isinstance(self.lines, (str, bytes)) or not isinstance(self.lines, Sequence):
+            raise TypeError(f"Поле lines должно быть последовательностью SpectralLine, получено {type(self.lines)}.")
+        if len(self.lines) == 0:
             raise ValueError("Спектр энергий DiscreteSpectrum не может быть пустым.")
-
-        parsed_lines: list[SpectralLine] = []
         for item in self.lines:
-            if isinstance(item, SpectralLine):
-                parsed_lines.append(item)
-            elif isinstance(item, (tuple, list, np.ndarray)) and len(item) == 2:
-                parsed_lines.append(SpectralLine(energy=Float(item[0]), probability=Float(item[1])))
-            elif isinstance(item, (int, float, np.floating)):
-                parsed_lines.append(SpectralLine(energy=Float(item), probability=Float(1.0)))
-            else:
-                raise ValueError(f"Некорректный элемент спектральной линии: {item}.")
+            if not isinstance(item, SpectralLine):
+                raise TypeError(
+                    f"Все элементы DiscreteSpectrum.lines должны иметь тип SpectralLine, получено {type(item)}."
+                )
 
+        parsed_lines = tuple(self.lines)
         energies_1d = np.array([line.energy for line in parsed_lines], dtype=Float)
         probs_1d = np.array([line.probability for line in parsed_lines], dtype=Float)
         prob_sum = Float(np.sum(probs_1d))
@@ -241,7 +238,7 @@ class DiscreteSpectrum(EnergySpectrum):
         prob_table.flags.writeable = False
         alias_table.flags.writeable = False
 
-        object.__setattr__(self, "lines", tuple(parsed_lines))
+        object.__setattr__(self, "lines", parsed_lines)
         object.__setattr__(self, "line_energy", energies_contig)
         object.__setattr__(self, "line_probabilities", norm_probs)
         object.__setattr__(self, "line_prob", prob_table)
@@ -250,54 +247,41 @@ class DiscreteSpectrum(EnergySpectrum):
     @classmethod
     def from_energies(
         cls,
-        value: Energy | Sequence[Any] | NDArray[Any] | "DiscreteSpectrum",
+        energies: Energy | float | Sequence[Energy | float] | NDArray[Any],
+        probabilities: Optional[Sequence[float] | NDArray[Any]] = None,
     ) -> "DiscreteSpectrum":
-        """Создаёт DiscreteSpectrum из скаляра энергии, списка пар [E, p] или массива NumPy."""
-        if isinstance(value, DiscreteSpectrum):
-            return value
-        if isinstance(value, (int, float, np.floating)):
-            return cls(lines=(SpectralLine(energy=Float(value), probability=Float(1.0)),))
-        if (
-            isinstance(value, np.ndarray)
-            and value.dtype.names is not None
-            and "energy" in value.dtype.names
-            and "probability" in value.dtype.names
-        ):
-            energies_1d = np.asarray(value["energy"], dtype=Float).ravel()
-            probs_1d = np.asarray(value["probability"], dtype=Float).ravel()
-            if energies_1d.size == 0:
-                raise ValueError("Спектр энергий источника не может быть пустым.")
-            return cls(
-                lines=tuple(
-                    SpectralLine(energy=Float(e_val), probability=Float(p_val))
-                    for e_val, p_val in zip(energies_1d, probs_1d)
-                )
-            )
-        if isinstance(value, Sequence) and len(value) > 0 and isinstance(value[0], SpectralLine):
-            return cls(lines=tuple(value))
+        """Создаёт DiscreteSpectrum из скаляра энергии или 1D-массива энергий (и опциональных вероятностей)."""
+        if isinstance(energies, (int, float, np.floating)):
+            if probabilities is not None:
+                prob_arr = np.asarray(probabilities, dtype=Float).ravel()
+                if prob_arr.size != 1:
+                    raise ValueError(
+                        f"Для скалярной энергии ожидалась ровно 1 вероятность, получено {prob_arr.size}."
+                    )
+                prob_val = Float(prob_arr[0])
+            else:
+                prob_val = Float(1.0)
+            return cls(lines=(SpectralLine(energy=Float(energies), probability=prob_val),))
 
-        raw_array = np.asarray(value, dtype=Float)
-        if raw_array.ndim <= 1:
-            energies_1d = raw_array.ravel()
-            num_items = max(1, int(energies_1d.shape[0]))
-            probs_1d = np.full(energies_1d.shape[0], 1.0 / num_items, dtype=Float)
-        elif raw_array.ndim == 2 and raw_array.shape[1] in (1, 2):
-            energies_1d = raw_array[:, 0]
-            num_items = max(1, int(raw_array.shape[0]))
-            probs_1d = (
-                raw_array[:, 1]
-                if raw_array.shape[1] == 2
-                else np.full(raw_array.shape[0], 1.0 / num_items, dtype=Float)
+        energies_arr = np.asarray(energies, dtype=Float)
+        if energies_arr.ndim != 1 or energies_arr.size == 0:
+            raise ValueError(
+                f"Массив энергий должен быть непустым одномерным (1D), получено форму {energies_arr.shape}."
             )
+
+        if probabilities is None:
+            probs_arr = np.full(energies_arr.shape[0], 1.0 / energies_arr.shape[0], dtype=Float)
         else:
-            raise ValueError(f"Массив энергий должен иметь форму (N,) или (N, 2), получено {raw_array.shape}.")
+            probs_arr = np.asarray(probabilities, dtype=Float)
+            if probs_arr.ndim != 1 or probs_arr.shape[0] != energies_arr.shape[0]:
+                raise ValueError(
+                    f"Вероятности должны быть 1D-массивом длины {energies_arr.shape[0]}, получено {probs_arr.shape}."
+                )
 
-        if energies_1d.size == 0:
-            raise ValueError("Спектр энергий источника не может быть пустым.")
         return cls(
             lines=tuple(
                 SpectralLine(energy=Float(e_val), probability=Float(p_val))
-                for e_val, p_val in zip(energies_1d, probs_1d)
+                for e_val, p_val in zip(energies_arr, probs_arr)
             )
         )
 
@@ -512,7 +496,7 @@ class Source(CompositeNode):
     def from_point(
         cls,
         activity: Activity,
-        energy: Energy | Sequence[Any] | NDArray[Any] | EnergySpectrum = Float(140.5 * units.keV),
+        energy: Energy | float | Sequence[Energy | float] | NDArray[Any] | EnergySpectrum = Float(140.5 * units.keV),
         half_life: Time = Float(6.0 * units.hour),
         *,
         species: ParticleSpecies = ParticleSpecies.PHOTON,
@@ -556,7 +540,7 @@ class Source(CompositeNode):
         distribution: Sequence[Any] | NDArray[Any],
         activity: Optional[Activity] = None,
         voxel_size: Length = Float(4.0 * units.mm),
-        energy: Energy | Sequence[Any] | NDArray[Any] | EnergySpectrum = Float(140.5 * units.keV),
+        energy: Energy | float | Sequence[Energy | float] | NDArray[Any] | EnergySpectrum = Float(140.5 * units.keV),
         half_life: Time = Float(6.0 * units.hour),
         *,
         species: ParticleSpecies = ParticleSpecies.PHOTON,
@@ -665,8 +649,7 @@ class ParticleSource(abc.ABC):
     Определяет единый полиморфный контракт взаимодействия SimulationManager с первичным
     пуассоновским потоком (PrimarySource) и наведенным вторичным источником (SecondarySource):
     1. Проверка наличия ожидающих инжекции частиц (has_pending);
-    2. Пакетное Zero-Allocation пополнение свободных слотов банка с квотированием (replenish_bank);
-    3. Экспорт и восстановление состояния для чекпоинтов Stateful Resume (export_state / restore_state).
+    2. Пакетное Zero-Allocation пополнение свободных слотов банка с квотированием (replenish_bank).
     """
 
     @property
@@ -687,14 +670,6 @@ class ParticleSource(abc.ABC):
         занимая не более max_slots слотов (при max_slots >= 0).
         Возвращает кортеж (injected_count, next_slot_cursor).
         """
-
-    @abc.abstractmethod
-    def export_state(self) -> Optional[dict[str, Any]]:
-        """Экспортирует состояние источника для сохранения чекпоинта Stateful Resume."""
-
-    @abc.abstractmethod
-    def restore_state(self, state: Optional[Mapping[str, Any]]) -> None:
-        """Восстанавливает состояние источника из словаря чекпоинта Stateful Resume."""
 
 
 __all__ = [

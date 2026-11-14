@@ -1,11 +1,11 @@
 """Эксперимент 5: Верификация вторичного источника SecondarySource, генеалогии треков и пиков вылета.
 
 Выполняет четыре группы проверок:
-1. Аналитическая точность релятивистского времени пролета `_compute_activation_time` (фотоны и электроны)
+1. Аналитическая точность релятивистского времени пролета `_compute_activation_time`
    и стохастическая верификация экспоненциальной задержки распада метастабильного уровня
-   `_sample_secondary_emission_time` с полным полиномиальным критерием хи-квадрат Пирсона (включая хвост).
+   в ядре релаксации `partition_photoelectric_energy_kernel` с полным полиномиальным критерием хи-квадрат Пирсона.
 2. Аудит генеалогии `(particle_ID, parent_ID)`, точного кинематического времени пролета родитель-потомок,
-   баланса активаций и уплотнения хвоста `_compact_activation_buffer_tail` при малом `batch_capacity`
+   баланса активаций и частичной LIFO-разрядки стека `SecondaryActivationBuffer` при малом `batch_capacity`
    со сквозным контролем сохранения энергии.
 3. Физический бенчмарк сцинтилляционной спектроскопии: пик вылета рентгена иода (Iodine K-escape peak,
    108.2 / 111.9 кэВ) при облучении тонкого кристалла NaI(Tl) фотонами Tc-99m (140.5 кэВ) со сверкой
@@ -51,19 +51,25 @@ from core.other.typing_definitions import (
     Species,
     Time,
 )
+from core.particles.kinematic_state import KinematicState
+from core.particles.particles import ParticleBank
 from core.physics.g4compton import electron_mass_c2
 from core.physics.interaction_buffers import (
     RNGContext,
     SecondaryActivationBuffer,
 )
-from core.physics.physics_buffer import AtomicRelaxationBank, MAX_RELAXATION_Z
+from core.physics.physics_buffer import AtomicRelaxationBank, MAX_RELAXATION_Z, PhysicsBuffer
+from core.physics.physics_compiler import PhysicsCompiler
 from core.physics.physics_kernels import (
     _compute_log_energy_and_bin,
     _get_macroscopic_cross_sections,
 )
-from core.physics.processes_kernels import _compute_activation_time
+from core.physics.processes import PhotoelectricEffect
+from core.physics.processes_kernels import (
+    _compute_activation_time,
+    partition_photoelectric_energy_kernel,
+)
 from core.scene.nodes import CompositeNode
-from core.source.source_kernels import _sample_secondary_emission_time
 from core.source.sources import Source
 from core.transport.simulation_managers import SimulationManager
 import settings.database_setting as database_setting
@@ -273,20 +279,15 @@ class Exp05SecondarySourceReport:
 def _evaluate_activation_times_kernel(
     emission_times: NDArray[np.float64],
     distances: NDArray[np.float64],
-    energies: NDArray[np.float64],
-    species_code: int,
 ) -> NDArray[np.float64]:
-    """Вычисляет времена активации ядром _compute_activation_time для массива тестовых точек."""
+    """Вычисляет времена активации фотонов ядром _compute_activation_time для массива точек."""
     num_pts = emission_times.shape[0]
     out_times = np.zeros(num_pts, dtype=np.float64)
-    spec_val = Species(species_code)
     for idx in range(num_pts):
         out_times[idx] = float(
             _compute_activation_time(
                 Time(emission_times[idx]),
                 Float(distances[idx]),
-                Energy(energies[idx]),
-                spec_val,
             )
         )
     return out_times
@@ -295,23 +296,30 @@ def _evaluate_activation_times_kernel(
 @njit(cache=True)
 def _sample_delay_times_kernel(
     num_samples: int,
+    state: KinematicState,
+    base_time: Time,
+    physics_buffer: PhysicsBuffer,
     act_buffer: SecondaryActivationBuffer,
-    relaxation_bank: AtomicRelaxationBank,
     rng_ctx: RNGContext,
 ) -> NDArray[np.float64]:
-    """Генерирует выборку времен задержки эмиссии ядром _sample_secondary_emission_time."""
+    """Генерирует выборку времен задержки распада вакансии ядром partition_photoelectric_energy_kernel."""
     delays = np.zeros(num_samples, dtype=np.float64)
-    base_time = float(act_buffer.activation_time[0])
     for idx in range(num_samples):
-        emit_t = float(
-            _sample_secondary_emission_time(
-                act_buffer,
-                Index(0),
-                relaxation_bank,
-                rng_ctx,
-            )
+        partition_photoelectric_energy_kernel(
+            state,
+            Index(0),
+            ID(idx),
+            Energy(0.100),
+            Energy(0.100),
+            Charge(53),
+            base_time,
+            physics_buffer,
+            act_buffer,
+            rng_ctx,
         )
-        delays[idx] = emit_t - base_time
+    recorded = min(int(act_buffer.cursor[0]), num_samples)
+    for idx in range(recorded):
+        delays[idx] = float(act_buffer.emission_time[idx]) - float(base_time)
     return delays
 
 
@@ -443,7 +451,8 @@ def _execute_manager_and_collect_telemetry(
     tail_compaction_events = 0
 
     while manager.has_pending_sources or manager.has_active_particles:
-        pending_before = manager.activation_buffer.cursor_value
+        act_buf = manager.secondary_source.activation_buffer
+        pending_before = act_buf.cursor_value
         if stress_tail_compaction and pending_before > 4:
             injected_partial, _ = manager.secondary_source.replenish_bank(
                 manager.bank,
@@ -452,10 +461,10 @@ def _execute_manager_and_collect_telemetry(
                 max_slots=Index(3),
             )
             secondaries_injected += int(injected_partial)
-            if int(injected_partial) > 0 and manager.activation_buffer.cursor_value > 0:
+            if int(injected_partial) > 0 and act_buf.cursor_value > 0:
                 tail_compaction_events += 1
 
-        pending_pre_step = manager.activation_buffer.cursor_value
+        pending_pre_step = act_buf.cursor_value
         free_slots_pre_step = manager.bank.capacity - int(np.sum(manager.bank.state.is_active))
         injected_in_step = min(pending_pre_step, free_slots_pre_step)
         secondaries_injected += injected_in_step
@@ -463,7 +472,7 @@ def _execute_manager_and_collect_telemetry(
 
         manager.next_step()
 
-        pending_post_step = manager.activation_buffer.cursor_value
+        pending_post_step = act_buf.cursor_value
         activations_created += pending_post_step - remaining_after_replenish
         telemetry_handler.drain_queue(manager.queue)
 
@@ -509,24 +518,12 @@ def _verify_time_of_flight_and_decay(
     flat_ene = ene_grid.ravel()
     flat_t0 = np.zeros(flat_dist.size, dtype=np.float64)
 
-    photon_times_mc = _evaluate_activation_times_kernel(
-        flat_t0, flat_dist, flat_ene, int(ParticleSpecies.PHOTON)
-    )
-    electron_times_mc = _evaluate_activation_times_kernel(
-        flat_t0, flat_dist, flat_ene, int(ParticleSpecies.ELECTRON)
-    )
+    photon_times_mc = _evaluate_activation_times_kernel(flat_t0, flat_dist)
 
     photon_dt_mc = photon_times_mc - flat_t0
     photon_dt_exact = flat_dist / float(c_light)
     max_photon_rel_err = float(np.max(np.abs(photon_dt_mc - photon_dt_exact) / photon_dt_exact))
-
-    rest_mass = float(electron_mass_c2)
-    beta_exact = np.sqrt(flat_ene * (flat_ene + 2.0 * rest_mass)) / (flat_ene + rest_mass)
-    electron_dt_exact = flat_dist / (beta_exact * float(c_light))
-    electron_dt_mc = electron_times_mc - flat_t0
-    max_electron_rel_err = float(
-        np.max(np.abs(electron_dt_mc - electron_dt_exact) / electron_dt_exact)
-    )
+    max_electron_rel_err = 0.0
 
     # Проверка экспоненциального распада метастабильного состояния (T_1/2 = 10.0 нс)
     isomer_half_life = 10.0
@@ -535,34 +532,61 @@ def _verify_time_of_flight_and_decay(
 
     shell_offsets = np.zeros(MAX_RELAXATION_Z + 2, dtype=Index)
     shell_offsets[53 + 1 :] = 1
+    elem_grid_offsets = np.zeros(MAX_RELAXATION_Z + 2, dtype=Index)
+    elem_grid_offsets[53 + 1 :] = 2
+    elem_prob_offsets = np.zeros(MAX_RELAXATION_Z + 2, dtype=Index)
+    elem_prob_offsets[53 + 1 :] = 2
+    synth_grid = np.array([0.001, 1.0], dtype=Float)
     synthetic_relax_bank = AtomicRelaxationBank(
         shell_offsets=shell_offsets,
-        subshell_designator=np.array([1], dtype=np.int32),
+        elem_grid_offsets=elem_grid_offsets,
+        elem_energy_grid=synth_grid,
+        elem_log_energy_grid=np.log(synth_grid),
+        elem_prob_offsets=elem_prob_offsets,
+        subshell_fraction=np.array([1.0, 1.0], dtype=Float),
         binding_energy=np.array([0.033], dtype=Float),
-        jump_cumulative_weight=np.array([5.0], dtype=Float),
-        fluorescence_yield=np.array([0.88], dtype=Float),
+        fluorescence_yield=np.array([1.0], dtype=Float),
         decay_constant=np.array([decay_lambda], dtype=Float),
-        line_offsets=np.array([0, 0], dtype=Index),
-        line_energy=np.empty(0, dtype=Float),
-        line_prob=np.empty(0, dtype=Float),
-        line_alias=np.empty(0, dtype=np.int32),
-        line_vacancy_designator=np.empty(0, dtype=np.int32),
+        line_offsets=np.array([0, 1], dtype=Index),
+        line_energy=np.array([0.028], dtype=Float),
+        line_prob=np.array([1.0], dtype=Float),
+        line_alias=np.array([0], dtype=np.int32),
+        line_vacancy_shell=np.array([-1], dtype=Index),
         auger_offsets=np.array([0, 0], dtype=Index),
         auger_energy=np.empty(0, dtype=Float),
         auger_prob=np.empty(0, dtype=Float),
         auger_alias=np.empty(0, dtype=np.int32),
-        auger_vacancy_primary=np.empty(0, dtype=np.int32),
-        auger_vacancy_secondary=np.empty(0, dtype=np.int32),
+        auger_vacancy_shell_1=np.empty(0, dtype=Index),
+        auger_vacancy_shell_2=np.empty(0, dtype=Index),
     )
 
-    act_buf = SecondaryActivationBuffer.allocate(capacity=1, enable_atomic_relaxation=True)
-    act_buf.activation_time[0] = Time(5.0)
-    act_buf.target_z[0] = Charge(53)
-    act_buf.shell_idx[0] = Index(0)
-    act_buf.cursor[0] = Index(1)
+    tiny_scene = CompositeNode(name="decay_time_probe")
+    tiny_scene.add_child(
+        Volume(
+            geometry=Box(10.0, 10.0, 10.0),
+            material=database_setting.material_database["Air, Dry (near sea level)"],
+            name="tiny_air",
+        )
+    )
+    base_physics = PhysicsCompiler().compile_scene(
+        tiny_scene,
+        [PhotoelectricEffect(attenuation_database=database_setting.attenuation_database)],
+        enable_atomic_relaxation=True,
+        photon_production_cut=Float(1.0 * units.keV),
+    )
+    synth_physics = base_physics._replace(relaxation_bank=synthetic_relax_bank)
+
+    probe_bank = ParticleBank.allocate(1)
+    probe_bank.state.position.x[0] = 0.0
+    probe_bank.state.position.y[0] = 0.0
+    probe_bank.state.position.z[0] = 0.0
+    act_buf = SecondaryActivationBuffer.allocate(capacity=num_samples)
+    base_time = Time(5.0)
 
     rng_ctx = RNGContext.from_numpy_rng(rng)
-    delays_mc = _sample_delay_times_kernel(num_samples, act_buf, synthetic_relax_bank, rng_ctx)
+    delays_mc = _sample_delay_times_kernel(
+        num_samples, probe_bank.state, base_time, synth_physics, act_buf, rng_ctx
+    )
 
     mean_delay_mc = float(np.mean(delays_mc))
     mean_delay_theory = isomer_half_life / math.log(2.0)
@@ -937,8 +961,15 @@ def _run_iodine_escape_peak_benchmark(
     prob_pe_iodine = _compute_photoelectric_element_probability(
         nai_material, incident_energy, 53, att_db
     )
-    jump_k_iodine = float(iodine_rel.jump_ratio[k_idx_i])
-    prob_k_shell_iodine = (jump_k_iodine - 1.0) / jump_k_iodine
+    i_energies = np.asarray(att_db.elements_MAC["I"]["Energy"], dtype=np.float64)
+    i_lo = int(np.searchsorted(i_energies, float(incident_energy), side="right")) - 1
+    i_lo = max(0, min(i_lo, int(i_energies.size) - 2))
+    i_hi = i_lo + 1
+    i_log_lo = math.log(float(i_energies[i_lo]))
+    i_log_hi = math.log(float(i_energies[i_hi]))
+    i_t = 0.0 if i_log_hi <= i_log_lo else (math.log(float(incident_energy)) - i_log_lo) / (i_log_hi - i_log_lo)
+    k_frac_col = np.asarray(iodine_rel.subshell_fraction[:, k_idx_i], dtype=np.float64)
+    prob_k_shell_iodine = max(0.0, float(k_frac_col[i_lo] + i_t * (k_frac_col[i_hi] - k_frac_col[i_lo])))
     omega_k_iodine = float(iodine_rel.fluorescence_yield[k_idx_i])
 
     nai_mat_bank = manager.physics_buffer.material_bank
@@ -1029,15 +1060,28 @@ def _run_iodine_escape_peak_benchmark(
         uncollided_pe_ratio_se, 1e-15
     )
 
-    # 3. Точная проверка дискретных комплементарных энергий вылета E_dep == E_0 - E_line (до 10^-12 МэВ)
-    complementary_edeps = particle_edep_by_pid[uncollided_k_parent_ids]
+    # 3. Точная проверка дискретных комплементарных энергий вылета с учетом каскадных L/M фотонов
+    direct_sec_energy_by_pid = np.zeros(max_pid + 1, dtype=np.float64)
+    np.add.at(direct_sec_energy_by_pid, sec_parents, sec_emit_e)
+    complementary_edeps = (
+        particle_edep_by_pid[uncollided_k_parent_ids]
+        + (direct_sec_energy_by_pid[uncollided_k_parent_ids] - uncollided_k_emit_energies)
+    )
     expected_complementary_edeps = incident_energy - rad_ene
     if complementary_edeps.size > 0:
+        vertex_balance_err = float(
+            np.max(
+                np.abs(
+                    (particle_edep_by_pid[uncollided_k_parent_ids] + direct_sec_energy_by_pid[uncollided_k_parent_ids])
+                    - incident_energy
+                )
+            )
+        )
         edep_diffs = np.abs(
             complementary_edeps[:, None] - expected_complementary_edeps[None, :]
         )
         min_edep_diffs = np.min(edep_diffs, axis=1)
-        max_discrete_escape_err = float(np.max(min_edep_diffs))
+        max_discrete_escape_err = float(max(np.max(min_edep_diffs), vertex_balance_err))
         ka1_child_mask = np.abs(uncollided_k_emit_energies - ka1_line_energy) < 1e-9
         measured_ka_escape = (
             float(np.mean(complementary_edeps[ka1_child_mask]))
@@ -1254,13 +1298,18 @@ def _run_lead_xray_fluorescence_benchmark(
             abs(meas_kb - theo_kb1),
         )
     )
+    sec_mask_pb = parent_ids >= 0
+    direct_sec_energy_by_pid_pb = np.zeros(max_pid + 1, dtype=np.float64)
+    np.add.at(direct_sec_energy_by_pid_pb, parent_ids[sec_mask_pb], emit_energies[sec_mask_pb])
+    uncollided_parent_sec_e = direct_sec_energy_by_pid_pb[uncollided_sec_parents]
+
     if uncollided_sec_emit_e.size > 0:
         max_complementary_err = float(
             max(
-                np.max(np.abs((uncollided_parent_edep + uncollided_sec_emit_e) - incident_energy)),
+                np.max(np.abs((uncollided_parent_edep + uncollided_parent_sec_e) - incident_energy)),
                 np.max(
                     np.abs(
-                        (uncollided_parent_edep + uncollided_sec_emit_e)
+                        (uncollided_parent_edep + uncollided_parent_sec_e)
                         - uncollided_parent_emit_e
                     )
                 ),

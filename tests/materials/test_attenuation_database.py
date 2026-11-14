@@ -12,6 +12,7 @@ from core.materials.attenuation_database import (
     AttenuationDataBase,
     EADL_DESIGNATOR_TO_LABEL,
     EADL_LABEL_TO_DESIGNATOR,
+    SCHEMA_VERSION,
 )
 from core.materials.attenuation_functions import AttenuationFunction
 from core.materials.materials import Material, MaterialArray
@@ -29,10 +30,12 @@ from core.physics.processes import (
 from settings.database_setting import attenuation_database, material_database
 from tables.scripts.generate_nist_xcom_mac import (
     fetch_and_save_eadl_reference,
+    fetch_and_save_epdl_reference,
     fetch_and_save_nist_xcom_reference,
     fetch_nist_xcom_element,
     generate_nist_xcom_elements_hdf5,
     parse_eadl_epics2017_text,
+    parse_epdl_epics2017_text,
     parse_nist_xcom_html,
 )
 
@@ -77,20 +80,15 @@ def _write_minimal_element_group(
     rel_grp.create_dataset("subshell_designator", data=designators)
     rel_grp.create_dataset("binding_energy", data=edge_energies.astype(np.float64))
 
-    jump_ratios = np.full(num_shells, 2.0, dtype=np.float64)
-    cum_weights = np.ones(num_shells + 1, dtype=np.float64)
-    for idx in range(num_shells):
-        edge_val = float(edge_energies[idx])
-        left_pos = int(np.searchsorted(energies, edge_val, side="left"))
-        right_pos = int(np.searchsorted(energies, edge_val, side="right"))
-        if right_pos > left_pos and left_pos < len(pe_values) and pe_values[left_pos] > 0.0:
-            ratio = float(pe_values[right_pos - 1]) / float(pe_values[left_pos])
-            if ratio > 1.0:
-                jump_ratios[idx] = ratio
-        cum_weights[idx + 1] = cum_weights[idx] * jump_ratios[idx]
+    subshell_fraction = np.zeros((len(energies), num_shells), dtype=np.float64)
+    if num_shells > 0:
+        frac_val = 1.0 / float(num_shells + 1)
+        for idx in range(num_shells):
+            edge_val = float(edge_energies[idx])
+            left_pos = int(np.searchsorted(energies, edge_val, side="left"))
+            subshell_fraction[left_pos + 1 :, idx] = frac_val
 
-    rel_grp.create_dataset("jump_ratio", data=jump_ratios)
-    rel_grp.create_dataset("jump_cumulative_weight", data=cum_weights)
+    rel_grp.create_dataset("subshell_fraction", data=subshell_fraction)
     rel_grp.create_dataset("fluorescence_yield", data=np.full(num_shells, 0.5, dtype=np.float64))
     rel_grp.create_dataset("decay_constant", data=np.full(num_shells, 1.0e6, dtype=np.float64))
     rel_grp.create_dataset("rad_offsets", data=np.arange(num_shells + 1, dtype=np.int64))
@@ -249,6 +247,52 @@ def test_corrupted_tables_raise_value_error() -> None:
             del h5f["Pb"]["Relaxation"]["binding_energy"]
         with pytest.raises(ValueError, match="отсутствует обязательный датасет 'binding_energy'"):
             AttenuationDataBase(base_name=str(bad_missing_ds))
+
+        # 8. Несовместимая версия схемы файла
+        bad_schema = tmp_path / "bad_schema.h5"
+        with h5py.File(bad_schema, "w") as h5f:
+            h5f.attrs["schema_version"] = "2.1"
+            _write_minimal_element_group(
+                h5f,
+                "H",
+                energies=np.array([0.001, 0.01, 20.0]),
+                pe_values=np.array([10.0, 1.0, 0.001]),
+                edge_energies=np.array([]),
+                edge_labels=[],
+            )
+        with pytest.raises(ValueError, match=f"ожидалась '{SCHEMA_VERSION}'"):
+            AttenuationDataBase(base_name=str(bad_schema))
+
+        # 9. Неверная форма subshell_fraction
+        bad_frac_shape = tmp_path / "bad_frac_shape.h5"
+        with h5py.File(bad_frac_shape, "w") as h5f:
+            _write_minimal_element_group(
+                h5f,
+                "Pb",
+                energies=np.array([0.001, 0.088, 0.088, 20.0]),
+                pe_values=np.array([1000.0, 1.91, 7.72, 0.01]),
+                edge_energies=np.array([0.088]),
+                edge_labels=["K"],
+            )
+            del h5f["Pb"]["Relaxation"]["subshell_fraction"]
+            h5f["Pb"]["Relaxation"].create_dataset("subshell_fraction", data=np.zeros((2, 1), dtype=np.float64))
+        with pytest.raises(ValueError, match="Неверная форма 'subshell_fraction'"):
+            AttenuationDataBase(base_name=str(bad_frac_shape))
+
+        # 10. Сумма долей подоболочек > 1.0 + 1e-12
+        bad_frac_sum = tmp_path / "bad_frac_sum.h5"
+        with h5py.File(bad_frac_sum, "w") as h5f:
+            _write_minimal_element_group(
+                h5f,
+                "Pb",
+                energies=np.array([0.001, 0.088, 0.088, 20.0]),
+                pe_values=np.array([1000.0, 1.91, 7.72, 0.01]),
+                edge_energies=np.array([0.088]),
+                edge_labels=["K"],
+            )
+            h5f["Pb"]["Relaxation"]["subshell_fraction"][...] = 1.05
+        with pytest.raises(ValueError, match="превышает 1.0"):
+            AttenuationDataBase(base_name=str(bad_frac_sum))
 
 
 def test_offline_generator_reproducibility() -> None:
@@ -537,6 +581,15 @@ def test_attenuation_function_energy_range_slicing_preserves_edge_pairs_and_boun
     assert np.isclose(res_arr[0], float(pe_full.attenuation_function(pb_mat, energies[0])), rtol=1e-12)
     assert np.isclose(res_arr[1], float(pe_full.attenuation_function(nai_mat, energies[1])), rtol=1e-12)
 
+    # Точное совпадение интерполяции внутри и на не-узловых границах обрезанного energy_range
+    mid_range = np.array([50.0 * units.keV, 120.0 * units.keV], dtype=Float)
+    pe_mid = PhotoelectricEffect(attenuation_database=attenuation_database)
+    pe_mid.energy_range = mid_range
+    for probe_e in (50.0 * units.keV, 50.001 * units.keV, 88.5 * units.keV, 119.999 * units.keV, 120.0 * units.keV):
+        val_trimmed = float(pe_mid.attenuation_function(pb_mat, Float(probe_e)))
+        val_full = float(pe_full.attenuation_function(pb_mat, Float(probe_e)))
+        assert np.isclose(val_trimmed, val_full, rtol=1e-12)
+
 
 def test_parse_nist_xcom_html() -> None:
     """Проверка парсера HTML-таблицы NIST XCOM v3.1 и LBYL-предусловий клиентских функций."""
@@ -593,21 +646,27 @@ def test_element_relaxation_data_on_production_table() -> None:
     el_relax = attenuation_database.elements_relaxation
     assert len(el_relax) == 92
 
+    assert el_relax["H"].subshell_fraction.shape == (len(el_relax_h := attenuation_database.elements_MAC["H"]["Energy"]), 0)
+    assert el_relax_h.size == 46
+
     for symbol, rel in el_relax.items():
         edge_energies, edge_labels = attenuation_database.elements_edges[symbol]
         el_mac = attenuation_database.elements_MAC[symbol]
         el_energy = el_mac["Energy"]
-        pe_values = el_mac["Coefficient"]["PhotoelectricEffect"]
 
         np.testing.assert_array_equal(rel.binding_energy, edge_energies)
         np.testing.assert_array_equal(rel.subshell_label, edge_labels)
-        assert rel.jump_cumulative_weight.size == edge_energies.size + 1
-        assert float(rel.jump_cumulative_weight[0]) == 1.0
         assert int(rel.rad_offsets[0]) == 0 and np.all(np.diff(rel.rad_offsets) >= 0)
         assert int(rel.auger_offsets[0]) == 0 and np.all(np.diff(rel.auger_offsets) >= 0)
 
         num_shells = edge_energies.size
-        expected_cum_weight = 1.0
+        assert rel.subshell_fraction.shape == (el_energy.size, num_shells)
+        assert np.all(np.isfinite(rel.subshell_fraction))
+        assert np.all(rel.subshell_fraction >= 0.0)
+        if num_shells > 0:
+            row_sums = np.sum(rel.subshell_fraction, axis=1)
+            assert np.all(row_sums <= 1.0 + 1e-12)
+
         for s_idx in range(num_shells):
             lbl_str = str(rel.subshell_label[s_idx])
             shell_desig = int(rel.subshell_designator[s_idx])
@@ -616,14 +675,11 @@ def test_element_relaxation_data_on_production_table() -> None:
 
             shell_bind = float(rel.binding_energy[s_idx])
             left_pos = int(np.searchsorted(el_energy, shell_bind, side="left"))
-            right_pos = int(np.searchsorted(el_energy, shell_bind, side="right"))
-            expected_jump = float(pe_values[right_pos - 1]) / float(pe_values[left_pos])
-            assert float(rel.jump_ratio[s_idx]) > 1.0
-            assert np.isclose(float(rel.jump_ratio[s_idx]), expected_jump, rtol=1e-12, atol=0.0)
-            expected_cum_weight *= float(rel.jump_ratio[s_idx])
-            assert np.isclose(
-                float(rel.jump_cumulative_weight[s_idx + 1]), expected_cum_weight, rtol=1e-12, atol=0.0
+            np.testing.assert_array_equal(
+                rel.subshell_fraction[: left_pos + 1, s_idx],
+                np.zeros(left_pos + 1, dtype=Float),
             )
+            assert np.all(rel.subshell_fraction[left_pos + 1 :, s_idx] > 0.0)
 
             assert 0.0 <= float(rel.fluorescence_yield[s_idx]) <= 1.0
             assert float(rel.decay_constant[s_idx]) > 0.0
@@ -741,6 +797,77 @@ def test_parse_eadl_epics2017_text() -> None:
         parse_eadl_epics2017_text("empty text")
     with pytest.raises(ValueError, match="Таймаут запроса"):
         fetch_and_save_eadl_reference(timeout=0.0)
+
+
+def test_parse_epdl_epics2017_text() -> None:
+    """Проверка парсера ENDL-текста библиотеки фотонных сечений EPDL EPICS2017."""
+    end_marker = " " * 71 + "1"
+    sample_epdl = "\n".join(
+        [
+            "E+  1000  7  0  1.00797    1712152 2  0.0         0.0         0.0",
+            "73  0 91  0.0         1.0         0.0         0.0         0.0",
+            " 1.361000000E-05 6.330000000E+06",
+            " 1.000000000E-03 1.250000000E+01",
+            end_marker,
+            " 82000  7  0 207.2000    1712152 2  0.0         0.0         0.0",
+            "73  0  0  0.0         0.0         0.0         0.0         0.0",
+            " 8.801100000E-02 2.400000000E+03",
+            end_marker,
+            " 82000  7  0 207.2000    1712152 2  0.0         0.0         0.0",
+            "73 10 91  0.0         1.0         0.0         0.0         0.0",
+            " 8.801100000E-02 5.000000000E-01",
+            end_marker,
+            " 82000  7  0 207.2000    1712152 2  0.0         0.0         0.0",
+            "73  0 91  0.0         1.0         0.0         0.0         0.0",
+            " 8.801100000E-02 2.000000000E+03",
+            " 1.000000000E+00 1.000000000E+01",
+            end_marker,
+            " 82000  7  0 207.2000    1712152 2  0.0         0.0         0.0",
+            "73  0 91  0.0         3.0         0.0         0.0         0.0",
+            " 1.586100000E-02 1.200000000E+04",
+            end_marker,
+        ]
+    )
+    parsed = parse_epdl_epics2017_text(sample_epdl)
+    np.testing.assert_array_equal(parsed["Z1_subshell_designator"], [1])
+    np.testing.assert_array_equal(parsed["Z1_grid_offsets"], [0, 2])
+    np.testing.assert_allclose(parsed["Z1_energy"], [1.361e-5, 1.0e-3])
+    np.testing.assert_allclose(parsed["Z1_sigma"], [6.33e6, 12.5])
+
+    np.testing.assert_array_equal(parsed["Z82_subshell_designator"], [1, 3])
+    np.testing.assert_array_equal(parsed["Z82_grid_offsets"], [0, 2, 3])
+    np.testing.assert_allclose(parsed["Z82_energy"], [8.8011e-2, 1.0, 1.5861e-2])
+    np.testing.assert_allclose(parsed["Z82_sigma"], [2000.0, 10.0, 12000.0])
+
+    with pytest.raises(ValueError, match="не найдено ни одной валидной секции"):
+        parse_epdl_epics2017_text("empty text")
+    with pytest.raises(ValueError, match="парциальные сечения"):
+        parse_epdl_epics2017_text(
+            "\n".join(
+                [
+                    " 82000  7  0 207.2000    1712152 2  0.0         0.0         0.0",
+                    "71  0  0  0.0         0.0         0.0         0.0         0.0",
+                    " 1.000000000E-03 1.000000000E+01",
+                    end_marker,
+                ]
+            )
+        )
+    with pytest.raises(ValueError, match="Таймаут запроса"):
+        fetch_and_save_epdl_reference(timeout=0.0)
+
+
+def test_subshell_fraction_physics_reference() -> None:
+    """Проверка физических значений EPDL subshell_fraction (доминирование K-оболочки выше K-края)."""
+    for symbol, expected_min_k_frac in (("Pb", 0.70), ("I", 0.75), ("W", 0.72)):
+        rel = attenuation_database.get_element_relaxation(symbol)
+        el_energy = attenuation_database.elements_MAC[symbol]["Energy"]
+        k_bind = float(rel.binding_energy[-1])
+        k_right_pos = int(np.searchsorted(el_energy, k_bind, side="right")) - 1
+        k_frac_at_edge = float(rel.subshell_fraction[k_right_pos, -1])
+        assert expected_min_k_frac < k_frac_at_edge < 0.92, (
+            f"Неожиданная K-доля EPDL для {symbol} на K-крае: {k_frac_at_edge}"
+        )
+
 
 
 

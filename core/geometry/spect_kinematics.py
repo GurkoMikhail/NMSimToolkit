@@ -3,11 +3,22 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, List, Optional, Protocol, Tuple, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
 from core.other.typing_definitions import Float
+
+_TWO_PI: float = float(2.0 * np.pi)
+
+
+def _normalize_angle(angle: float) -> float:
+    """Нормализует угол в радианах в полуинтервал [0.0, 2 * pi)."""
+    normalized = float(angle) % _TWO_PI
+    if normalized < 0.0 or normalized >= _TWO_PI or math.isclose(normalized, _TWO_PI, rel_tol=0.0, abs_tol=1e-14):
+        return 0.0
+    return normalized
 
 
 @runtime_checkable
@@ -36,29 +47,29 @@ def compute_spect_poses(
     views_or_protocol: Any,
     gamma_cameras: int = 1,
     start_angle: float = 0.0,
-    end_angle: float = 360.0,
+    end_angle: float = _TWO_PI,
     head_angle_offsets: Optional[List[float]] = None,
     endpoint: bool = False,
 ) -> List[List[float]]:
     """
-    Вычисляет список углов для всех детекторных головок на каждом шаге гантри ОФЭКТ.
-    Возвращает список позиций гантри, где каждая позиция — список углов [head_0, head_1, ..., head_{N-1}].
-    Поддерживает передачу как объекта протокола IStepKinematicsConfig / ISpectProtocolConfig, так и скалярных параметров.
+    Вычисляет список углов (в радианах) для всех детекторных головок на каждом шаге гантри ОФЭКТ.
+    Возвращает список позиций гантри, где каждая позиция — список углов [head_0, head_1, ..., head_{N-1}]
+    в полуинтервале [0, 2*pi). Поддерживает передачу IStepKinematicsConfig / ISpectProtocolConfig и скалярных параметров.
     """
     if isinstance(views_or_protocol, IStepKinematicsConfig):
         positions_count = max(1, int(views_or_protocol.steps))
         cameras_count = max(1, int(gamma_cameras))
-        start_angle = float(np.degrees(views_or_protocol.start_angle))
-        end_angle = float(np.degrees(views_or_protocol.end_angle))
+        start_angle = float(views_or_protocol.start_angle)
+        end_angle = float(views_or_protocol.end_angle)
         endpoint = bool(views_or_protocol.endpoint)
         total_views = positions_count * cameras_count
     elif isinstance(views_or_protocol, ISpectProtocolConfig):
         total_views = int(views_or_protocol.views)
         cameras_count = max(1, int(views_or_protocol.gamma_cameras))
-        start_angle = float(np.degrees(views_or_protocol.start_angle))
-        end_angle = float(np.degrees(views_or_protocol.end_angle))
+        start_angle = float(views_or_protocol.start_angle)
+        end_angle = float(views_or_protocol.end_angle)
         head_angle_offsets = (
-            [float(np.degrees(angle_val)) for angle_val in views_or_protocol.head_angles]
+            [float(angle_val) for angle_val in views_or_protocol.head_angles]
             if views_or_protocol.head_angles
             else None
         )
@@ -73,12 +84,12 @@ def compute_spect_poses(
     if head_angle_offsets is not None and len(head_angle_offsets) == cameras_count:
         offsets = head_angle_offsets
     else:
-        step_offset = 360.0 / cameras_count if cameras_count > 0 else 0.0
+        step_offset = _TWO_PI / cameras_count if cameras_count > 0 else 0.0
         offsets = [step_offset * camera_index for camera_index in range(cameras_count)]
 
     calculated_poses: List[List[float]] = []
     for base_angle in base_angles:
-        single_pose = [(float(base_angle) + float(offset_val)) % 360.0 for offset_val in offsets]
+        single_pose = [_normalize_angle(float(base_angle) + float(offset_val)) for offset_val in offsets]
         calculated_poses.append(single_pose)
     return calculated_poses
 
@@ -94,18 +105,18 @@ def compute_orbit_matrix(
     """
     Вычисляет кинематическую матрицу трансформации 4x4 для круговой орбиты ОФЭКТ,
     ориентирующую гамма-камеру к центру орбиты (0, 0, z).
-    Лицевая поверхность гамма-камеры находится на заданном расстоянии radius от центра орбиты.
+    Лицевая поверхность гамма-камеры находится на заданном расстоянии radius (мм) от центра орбиты.
     При half_thickness > 0 геометрический центр камеры смещается на radius + half_thickness,
     что обеспечивает точный отсчет радиуса орбиты по лицевой поверхности гамма-камеры.
     Лицевая нормаль детектора (+Z) направлена к центру орбиты.
     Ось стола (+Y детектора) направлена вдоль глобальной оси Z.
     Поперечная ось (+X детектора) направлена тангенциально к орбите.
-    Параметр roll задает вращение детектора в его собственной плоскости вокруг нормали Z (в градусах).
+    Параметры angle и roll задаются в канонических радианах (hepunits.rad == 1.0).
     """
     if axial_z is not None:
         z = float(axial_z)
 
-    orbit_angle = float(np.radians(angle))
+    orbit_angle = float(angle)
     center_radius = float(radius) + float(half_thickness)
     pos_x = center_radius * float(np.cos(orbit_angle))
     pos_y = center_radius * float(np.sin(orbit_angle))
@@ -126,7 +137,7 @@ def compute_orbit_matrix(
     axis_x = np.array([np.sin(orbit_angle), -np.cos(orbit_angle), 0.0], dtype=Float)
 
     if roll != 0.0:
-        roll_angle = float(np.radians(roll))
+        roll_angle = float(roll)
         cos_roll = float(np.cos(roll_angle))
         sin_roll = float(np.sin(roll_angle))
         rotated_x = cos_roll * axis_x + sin_roll * axis_y
@@ -148,7 +159,7 @@ def extract_orbit_parameters(
     Извлекает кинематические параметры круговой орбиты ОФЭКТ (radius, angle, z, roll)
     из матрицы трансформации 4x4 (обратная операция к compute_orbit_matrix).
 
-    Все углы (angle, roll) возвращаются в градусах в диапазоне [0, 360),
+    Все углы (angle, roll) возвращаются в радианах в полуинтервале [0, 2*pi),
     радиус и координата z — в мм.
     """
     pos_x = float(matrix[0, 3])
@@ -167,7 +178,7 @@ def extract_orbit_parameters(
         else:
             orbit_angle = 0.0
 
-    angle = float(np.degrees(orbit_angle)) % 360.0
+    angle = _normalize_angle(orbit_angle)
 
     base_x_0 = float(np.sin(orbit_angle))
     base_x_1 = -float(np.cos(orbit_angle))
@@ -175,7 +186,7 @@ def extract_orbit_parameters(
 
     cos_roll = float(current_x[0]) * base_x_0 + float(current_x[1]) * base_x_1
     sin_roll = float(current_x[2])
-    roll = float(np.degrees(np.arctan2(sin_roll, cos_roll))) % 360.0
+    roll = _normalize_angle(float(np.arctan2(sin_roll, cos_roll)))
 
     return radius, angle, z, roll
 

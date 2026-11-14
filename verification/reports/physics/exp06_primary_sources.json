@@ -46,7 +46,7 @@
     "max_abs_inter_axis_jitter_corr": 0.002034690419856627,
     "max_independent_transform_diff": 1.1546319456101628e-14,
     "cone_violation_count": 0,
-    "max_direction_norm_error": 3.3306690738754696e-16,
+    "max_direction_norm_error": 2.220446049250313e-16,
     "cos_theta_reduced_chi2": 1.1484583333333334,
     "azimuth_phi_reduced_chi2": 0.9772208333333334,
     "passed": true
@@ -113,7 +113,7 @@
     },
     {
       "scenario_label": "SimMgr [0,T/2]+[T/2,T]",
-      "total_particles": 437,
+      "total_particles": 528,
       "id_mismatch_count": 0,
       "max_position_diff": 0.0,
       "max_direction_diff": 0.0,
@@ -124,19 +124,19 @@
   ],
   "passed": true,
   "provenance": {
-    "git_sha": "436a5ba72ce473fc6636bc9806addb5d7e2e3454",
-    "timestamp_utc": "2026-10-28T19:05:22.985165+00:00",
+    "git_sha": "303914454e3566d6cb4f5d09b2cfc3b697c85b5e",
+    "timestamp_utc": "2026-11-14T14:02:11.582974+00:00",
     "quick_mode": false,
     "python_version": "3.14.3",
     "numpy_version": "2.5.3",
     "numba_version": "0.67.0",
     "data_hashes_sha256": {
       "tables/NIST Materials.h5": "1ac4ec9a9e861177b7733f0c6f46420efe2040b1fcec0720effa1a6432538f98",
-      "tables/NIST XCOM Elements MAC.h5": "400770cdb99e004db0dfc76c2dd9cbf9d3015fe0f424a4bee467c942110a834e",
+      "tables/NIST XCOM Elements MAC.h5": "b8089b7f20fe3fd55458e3ad0a2c224e395d0d497e43e890c2906f18620ae768",
       "core/physics/scat_func_fit_param_array.py": "b9de5d438f0be8a2b3e496f774a84320baf414dc4dc65bc151fb204d83e96047",
       "core/physics/g4coherent_arrays.py": "bef7f2440f9d30bb4eeaff73ffd953019979513f062ee5e8c82944b5b5ab78c0",
       "core/materials/atomic_properties.py": "22f4061cfac56ae0f93b7b242111a957aa38ef326571bcf15b3cd4d09c972600"
     },
-    "elapsed_seconds": 15.4539
+    "elapsed_seconds": 18.6187
   }
 }

@@ -55,15 +55,15 @@ class TestDoseGridNode(unittest.TestCase):
         # Проверка дефолтного типа данных (float32) и расчета объема памяти: 30 * 40 * 50 * 4 байта
         self.assertEqual(node.dtype, "float32")
         self.assertEqual(node.numpy_dtype, np.dtype(np.float32))
-        expected_megabytes_f32 = (30 * 40 * 50 * 4) / (1024 * 1024)
-        self.assertAlmostEqual(node.memory_mb, expected_megabytes_f32, places=4)
+        expected_bytes_f32 = 30 * 40 * 50 * 4
+        self.assertEqual(node.memory_footprint, expected_bytes_f32)
 
         # Проверка переключения точности на float64 и пересчета памяти
         node.dtype = "float64"
         self.assertEqual(node.dtype, "float64")
         self.assertEqual(node.numpy_dtype, np.dtype(np.float64))
-        expected_megabytes_f64 = (30 * 40 * 50 * 8) / (1024 * 1024)
-        self.assertAlmostEqual(node.memory_mb, expected_megabytes_f64, places=4)
+        expected_bytes_f64 = 30 * 40 * 50 * 8
+        self.assertEqual(node.memory_footprint, expected_bytes_f64)
         with self.assertRaises(ValueError):
             node.dtype = "int16"  # type: ignore[assignment]
         node.dtype = "float32"

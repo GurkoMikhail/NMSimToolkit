@@ -4,6 +4,9 @@
 HepUnits и чистоту классов DataHandler.
 """
 
+import ast
+import math
+from pathlib import Path
 import unittest
 import numpy as np
 import hepunits as units
@@ -57,7 +60,7 @@ class TestMetadataCollector(unittest.TestCase):
         self.assertEqual(result["modality"], "StepAndShoot")
         self.assertEqual(result["view_index"], 5)
         self.assertEqual(result["views_total"], 64)
-        self.assertAlmostEqual(result["exposure_time"], 2.0)
+        self.assertAlmostEqual(result["exposure_time"], float(2.0 * units.s))
         self.assertAlmostEqual(result["orbit_radius"], 200.0)
 
     def test_protocol_metadata_provider_step_and_shoot(self) -> None:
@@ -77,7 +80,7 @@ class TestMetadataCollector(unittest.TestCase):
         self.assertEqual(result["modality"], "StepAndShoot")
         self.assertEqual(result["view_index"], 3)
         self.assertEqual(result["views_total"], 16)
-        self.assertAlmostEqual(result["exposure_time"], 0.5)
+        self.assertAlmostEqual(result["exposure_time"], float(0.5 * units.s))
         self.assertAlmostEqual(result["orbit_radius"], 150.0)
 
         protocol_no_radius = StepAndShootProtocolConfig(
@@ -87,7 +90,7 @@ class TestMetadataCollector(unittest.TestCase):
         )
         result_no_radius = provider.collect(protocol=protocol_no_radius, context={}, task_id=0)
         self.assertNotIn("orbit_radius", result_no_radius)
-        self.assertAlmostEqual(result_no_radius["exposure_time"], 1.5)
+        self.assertAlmostEqual(result_no_radius["exposure_time"], float(1.5 * units.s))
 
     def test_protocol_metadata_provider_custom_sweep(self) -> None:
         """
@@ -242,8 +245,8 @@ class TestMetadataCollector(unittest.TestCase):
         )
         gantry_meta = gantry_provider.collect(root_scene=root, protocol=step_protocol)
         self.assertAlmostEqual(gantry_meta["orbit_radius"], 258.75)
-        self.assertAlmostEqual(gantry_meta["frame_duration"], 30.0)
-        self.assertAlmostEqual(gantry_meta["angular_step"], 3.0)
+        self.assertAlmostEqual(gantry_meta["frame_duration"], float(30.0 * units.s))
+        self.assertAlmostEqual(gantry_meta["angular_step"], float(3.0 * units.deg))
         self.assertIn("pose_matrix_detector_1", gantry_meta)
         self.assertIn("pose_matrix_detector_2", gantry_meta)
         self.assertEqual(gantry_meta["detector_1_name"], "GammaCamera_1")
@@ -264,12 +267,12 @@ class TestMetadataCollector(unittest.TestCase):
         self.assertNotIn("orbit_radius", gantry_sweep_meta)
         self.assertNotIn("angular_step", gantry_sweep_meta)
         self.assertNotIn("rotation_direction", gantry_sweep_meta)
-        self.assertAlmostEqual(gantry_sweep_meta["frame_duration"], 30.0)
+        self.assertAlmostEqual(gantry_sweep_meta["frame_duration"], float(30.0 * units.s))
 
     def test_source_metadata_half_life_rounding(self) -> None:
         """
         Проверка замечания 5 из metadata_feedback.md:
-        округление периода полураспада 6.89 суток до точного 595296.0 с без артефактов IEEE-754.
+        округление периода полураспада 6.89 суток в канонических нс (595296.0 * 1e9 нс) без артефактов IEEE-754.
         """
         root = CompositeNode(name="World")
         tb161_source = Source.from_voxels(
@@ -281,10 +284,54 @@ class TestMetadataCollector(unittest.TestCase):
 
         provider = SourceMetadataProvider()
         source_meta = provider.collect(root_scene=root)
-        self.assertEqual(source_meta["half_life"], 595296.0)
+        self.assertEqual(source_meta["half_life"], round(float(6.89 * units.day) / float(units.ns), 6))
         self.assertEqual(source_meta["simulated_activity"], 100_000_000.0)
+        self.assertEqual(source_meta["sources_count"], 1)
+        self.assertNotIn("sources", source_meta)
         self.assertNotIn("radionuclide", source_meta)
         self.assertNotIn("phantom_type", source_meta)
+
+    def test_source_metadata_multi_source_and_infinite_half_life(self) -> None:
+        """
+        Проверка агрегации нескольких источников сцены и защиты np.inf от OverflowError.
+        """
+        root = CompositeNode(name="World")
+        src_a = Source.from_point(
+            activity=40.0 * units.MBq,
+            energy=140.5 * units.keV,
+            half_life=float("inf"),
+            name="SourceA",
+        )
+        src_b = Source.from_point(
+            activity=60.0 * units.MBq,
+            energy=364.5 * units.keV,
+            half_life=6.0 * units.hour,
+            name="SourceB",
+        )
+        root.add_child(src_a)
+        root.add_child(src_b)
+
+        provider = SourceMetadataProvider()
+        source_meta = provider.collect(root_scene=root)
+        self.assertEqual(source_meta["sources_count"], 2)
+        self.assertEqual(source_meta["simulated_activity"], 100_000_000.0)
+        self.assertTrue(math.isinf(source_meta["half_life"]))
+        self.assertIn("sources", source_meta)
+        self.assertIn("SourceA", source_meta["sources"])
+        self.assertIn("SourceB", source_meta["sources"])
+        self.assertEqual(source_meta["sources"]["SourceB"]["simulated_activity"], 60_000_000.0)
+        self.assertEqual(
+            source_meta["sources"]["SourceB"]["half_life"],
+            round(float(6.0 * units.hour) / float(units.ns), 6),
+        )
+
+        # Проверка изоляции metadata_collector от core.config.models
+        collector_src = Path("core/data/metadata_collector.py").read_text(encoding="utf-8")
+        tree = ast.parse(collector_src)
+        imported_modules = [
+            node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module is not None
+        ]
+        self.assertNotIn("core.config.models", imported_modules)
 
     def test_procedure_metadata_collector_facade(self) -> None:
         """

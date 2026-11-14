@@ -180,162 +180,160 @@ def _hex_prism_intersect(
 
     remaining_exit_z = Float(time_exit_z - time_offset)
 
-    # 2. Определение ближайшего центра гексагона в центрированной периодической решетке
-    # Подрешетка 1: узлы (i * x_period, j * y_period)
-    index_x_first = np.round(eval_pos_x / x_period)
-    index_y_first = np.round(eval_pos_y / y_period)
-    center_x_first = Float(index_x_first * x_period)
-    center_y_first = Float(index_y_first * y_period)
-    delta_x_first = Float(eval_pos_x - center_x_first)
-    delta_y_first = Float(eval_pos_y - center_y_first)
-    dist_sq_first = Float(delta_x_first * delta_x_first + delta_y_first * delta_y_first)
+    # Предвычисление инвариантных относительно сдвига ячейки направляющих коэффициентов 3 пар плоскостей
+    dir_v1 = local_dir_x
+    dir_v2 = Float(local_dir_x + SQRT_THREE * local_dir_y)
+    dir_v3 = Float(local_dir_x - SQRT_THREE * local_dir_y)
+    inv_v1 = Float(1.0 / dir_v1) if dir_v1 != 0.0 else _ZERO
+    inv_v2 = Float(1.0 / dir_v2) if dir_v2 != 0.0 else _ZERO
+    inv_v3 = Float(1.0 / dir_v3) if dir_v3 != 0.0 else _ZERO
 
-    # Подрешетка 2: узлы ((i + 0.5) * x_period, (j + 0.5) * y_period)
     shift_x = Float(0.5 * x_period)
     shift_y = Float(0.5 * y_period)
-    index_x_second = np.round((eval_pos_x - shift_x) / x_period)
-    index_y_second = np.round((eval_pos_y - shift_y) / y_period)
-    center_x_second = Float(index_x_second * x_period + shift_x)
-    center_y_second = Float(index_y_second * y_period + shift_y)
-    delta_x_second = Float(eval_pos_x - center_x_second)
-    delta_y_second = Float(eval_pos_y - center_y_second)
-    dist_sq_second = Float(delta_x_second * delta_x_second + delta_y_second * delta_y_second)
 
-    if dist_sq_first <= dist_sq_second:
-        cell_pos_x = delta_x_first
-        cell_pos_y = delta_y_first
-    else:
-        cell_pos_x = delta_x_second
-        cell_pos_y = delta_y_second
+    accum_t: Float = _ZERO
+    hit_step_cap: bool = True
 
-    # 3. Проверка попадания расчетной точки внутрь шестиугольного канала
-    abs_cell_x = abs(cell_pos_x)
-    abs_cell_y = abs(cell_pos_y)
-    is_inside_channel = (abs_cell_x <= channel_half_width) and (
-        abs_cell_x + SQRT_THREE * abs_cell_y <= channel_side_limit
-    )
+    for step_idx in range(64):
+        cur_x = Float(eval_pos_x + local_dir_x * accum_t)
+        cur_y = Float(eval_pos_y + local_dir_y * accum_t)
 
-    # 4. Аналитическое вычисление пересечения с 3 парами плоскостей (слэбов) канала
-    # Слэб 1: вертикальные грани x = +/- channel_half_width
-    pos_u1 = cell_pos_x
-    dir_v1 = local_dir_x
-    bound_1 = channel_half_width
-    if dir_v1 != 0.0:
-        inv_v1 = Float(1.0 / dir_v1)
-        time_slab_1a = Float((-bound_1 - pos_u1) * inv_v1)
-        time_slab_1b = Float((bound_1 - pos_u1) * inv_v1)
-        time_enter_1 = min(time_slab_1a, time_slab_1b)
-        time_exit_1 = max(time_slab_1a, time_slab_1b)
-    else:
-        if abs(pos_u1) > bound_1:
+        # 2. Определение ближайшего центра гексагона в центрированной периодической решетке
+        index_x_first = np.round(cur_x / x_period)
+        index_y_first = np.round(cur_y / y_period)
+        delta_x_first = Float(cur_x - index_x_first * x_period)
+        delta_y_first = Float(cur_y - index_y_first * y_period)
+        dist_sq_first = Float(delta_x_first * delta_x_first + delta_y_first * delta_y_first)
+
+        index_x_second = np.round((cur_x - shift_x) / x_period)
+        index_y_second = np.round((cur_y - shift_y) / y_period)
+        delta_x_second = Float(cur_x - (index_x_second * x_period + shift_x))
+        delta_y_second = Float(cur_y - (index_y_second * y_period + shift_y))
+        dist_sq_second = Float(delta_x_second * delta_x_second + delta_y_second * delta_y_second)
+
+        if dist_sq_first <= dist_sq_second:
+            cell_pos_x = delta_x_first
+            cell_pos_y = delta_y_first
+        else:
+            cell_pos_x = delta_x_second
+            cell_pos_y = delta_y_second
+
+        # 3. Проверка попадания расчетной точки внутрь шестиугольного канала
+        abs_cell_x = abs(cell_pos_x)
+        abs_cell_y = abs(cell_pos_y)
+        is_inside_channel = (abs_cell_x <= channel_half_width) and (
+            abs_cell_x + SQRT_THREE * abs_cell_y <= channel_side_limit
+        )
+
+        # 4. Аналитическое пересечение с 3 слэбами канала относительно (cur_x, cur_y)
+        pos_u1 = cell_pos_x
+        if dir_v1 != 0.0:
+            time_slab_1a = Float((-channel_half_width - pos_u1) * inv_v1)
+            time_slab_1b = Float((channel_half_width - pos_u1) * inv_v1)
+            time_enter_1 = min(time_slab_1a, time_slab_1b)
+            time_exit_1 = max(time_slab_1a, time_slab_1b)
+        elif abs(pos_u1) > channel_half_width:
             time_enter_1 = _INF
             time_exit_1 = _NEG_INF
         else:
             time_enter_1 = _NEG_INF
             time_exit_1 = _INF
 
-    # Слэб 2: наклонные грани (x + sqrt(3)*y) = +/- channel_side_limit
-    pos_u2 = Float(cell_pos_x + SQRT_THREE * cell_pos_y)
-    dir_v2 = Float(local_dir_x + SQRT_THREE * local_dir_y)
-    bound_2 = channel_side_limit
-    if dir_v2 != 0.0:
-        inv_v2 = Float(1.0 / dir_v2)
-        time_slab_2a = Float((-bound_2 - pos_u2) * inv_v2)
-        time_slab_2b = Float((bound_2 - pos_u2) * inv_v2)
-        time_enter_2 = min(time_slab_2a, time_slab_2b)
-        time_exit_2 = max(time_slab_2a, time_slab_2b)
-    else:
-        if abs(pos_u2) > bound_2:
+        pos_u2 = Float(cell_pos_x + SQRT_THREE * cell_pos_y)
+        if dir_v2 != 0.0:
+            time_slab_2a = Float((-channel_side_limit - pos_u2) * inv_v2)
+            time_slab_2b = Float((channel_side_limit - pos_u2) * inv_v2)
+            time_enter_2 = min(time_slab_2a, time_slab_2b)
+            time_exit_2 = max(time_slab_2a, time_slab_2b)
+        elif abs(pos_u2) > channel_side_limit:
             time_enter_2 = _INF
             time_exit_2 = _NEG_INF
         else:
             time_enter_2 = _NEG_INF
             time_exit_2 = _INF
 
-    # Слэб 3: наклонные грани (x - sqrt(3)*y) = +/- channel_side_limit
-    pos_u3 = Float(cell_pos_x - SQRT_THREE * cell_pos_y)
-    dir_v3 = Float(local_dir_x - SQRT_THREE * local_dir_y)
-    bound_3 = channel_side_limit
-    if dir_v3 != 0.0:
-        inv_v3 = Float(1.0 / dir_v3)
-        time_slab_3a = Float((-bound_3 - pos_u3) * inv_v3)
-        time_slab_3b = Float((bound_3 - pos_u3) * inv_v3)
-        time_enter_3 = min(time_slab_3a, time_slab_3b)
-        time_exit_3 = max(time_slab_3a, time_slab_3b)
-    else:
-        if abs(pos_u3) > bound_3:
+        pos_u3 = Float(cell_pos_x - SQRT_THREE * cell_pos_y)
+        if dir_v3 != 0.0:
+            time_slab_3a = Float((-channel_side_limit - pos_u3) * inv_v3)
+            time_slab_3b = Float((channel_side_limit - pos_u3) * inv_v3)
+            time_enter_3 = min(time_slab_3a, time_slab_3b)
+            time_exit_3 = max(time_slab_3a, time_slab_3b)
+        elif abs(pos_u3) > channel_side_limit:
             time_enter_3 = _INF
             time_exit_3 = _NEG_INF
         else:
             time_enter_3 = _NEG_INF
             time_exit_3 = _INF
 
-    time_enter_channel = max(time_enter_1, time_enter_2, time_enter_3)
-    time_exit_channel = min(time_exit_1, time_exit_2, time_exit_3)
+        time_enter_channel = max(time_enter_1, time_enter_2, time_enter_3)
+        time_exit_channel = min(time_exit_1, time_exit_2, time_exit_3)
 
-    # 5. Аналитическое вычисление расстояния до границы ячейки периодичности (ячейки Вороного)
-    cell_bound_1 = cell_half_width
-    cell_bound_2 = cell_side_limit
-    cell_bound_3 = cell_side_limit
+        if step_idx == 0 and is_inside_channel:
+            return time_offset, Float(
+                time_offset + max(min(time_exit_channel, remaining_exit_z), GEOMETRY_EPSILON)
+            )
 
-    if dir_v1 != 0.0:
-        inv_v1 = Float(1.0 / dir_v1)
-        time_cell_1a = Float((-cell_bound_1 - pos_u1) * inv_v1)
-        time_cell_1b = Float((cell_bound_1 - pos_u1) * inv_v1)
-        time_exit_cell_1 = max(time_cell_1a, time_cell_1b)
-    else:
-        time_exit_cell_1 = _INF
+        if step_idx > 0 and is_inside_channel:
+            if accum_t >= remaining_exit_z:
+                hit_step_cap = False
+                break
+            if time_offset > 0.0:
+                return (
+                    Float(time_offset + max(accum_t, GEOMETRY_EPSILON)),
+                    Float(time_offset + min(accum_t + max(time_exit_channel, GEOMETRY_EPSILON), remaining_exit_z)),
+                )
+            return max(accum_t, GEOMETRY_EPSILON), _INF
 
-    if dir_v2 != 0.0:
-        inv_v2 = Float(1.0 / dir_v2)
-        time_cell_2a = Float((-cell_bound_2 - pos_u2) * inv_v2)
-        time_cell_2b = Float((cell_bound_2 - pos_u2) * inv_v2)
-        time_exit_cell_2 = max(time_cell_2a, time_cell_2b)
-    else:
-        time_exit_cell_2 = _INF
-
-    if dir_v3 != 0.0:
-        inv_v3 = Float(1.0 / dir_v3)
-        time_cell_3a = Float((-cell_bound_3 - pos_u3) * inv_v3)
-        time_cell_3b = Float((cell_bound_3 - pos_u3) * inv_v3)
-        time_exit_cell_3 = max(time_cell_3a, time_cell_3b)
-    else:
-        time_exit_cell_3 = _INF
-
-    time_exit_cell = min(time_exit_cell_1, time_exit_cell_2, time_exit_cell_3)
-
-    # 6. Формирование tmin и tmax в соответствии с контрактом Single-Pass Painter's Algorithm
-    if is_inside_channel:
-        time_next = min(time_exit_channel, remaining_exit_z)
-        if time_next < GEOMETRY_EPSILON:
-            time_next = GEOMETRY_EPSILON
-        return time_offset, Float(time_offset + time_next)
-    else:
+        # Внутри свинцовой перегородки (septa)
         channel_is_hit = (
             (time_enter_channel <= time_exit_channel)
             and (time_exit_channel > GEOMETRY_EPSILON)
             and (time_enter_channel >= -GEOMETRY_EPSILON)
         )
-        time_to_channel = max(time_enter_channel, GEOMETRY_EPSILON) if channel_is_hit else _INF
-        time_to_cell_boundary = time_exit_cell if time_exit_cell > GEOMETRY_EPSILON else _INF
-        time_to_z = remaining_exit_z if remaining_exit_z > GEOMETRY_EPSILON else _INF
+        if channel_is_hit:
+            total_enter = Float(accum_t + max(time_enter_channel, _ZERO))
+            if total_enter < remaining_exit_z:
+                if time_offset > 0.0:
+                    return (
+                        Float(time_offset + total_enter),
+                        Float(time_offset + min(Float(accum_t + time_exit_channel), remaining_exit_z)),
+                    )
+                return max(total_enter, GEOMETRY_EPSILON), _INF
+            hit_step_cap = False
+            break
 
-        time_next = min(time_to_channel, time_to_cell_boundary, time_to_z)
-        if time_next < GEOMETRY_EPSILON:
-            time_next = GEOMETRY_EPSILON
+        # 5. Расстояние до границы ячейки Вороного для транзитного пропуска пустых ячеек свинца
+        if dir_v1 != 0.0:
+            time_exit_cell_1 = max(Float((-cell_half_width - pos_u1) * inv_v1), Float((cell_half_width - pos_u1) * inv_v1))
+        else:
+            time_exit_cell_1 = _INF
 
-        if time_offset > 0.0:
-            if channel_is_hit:
-                return (
-                    Float(time_offset + max(time_enter_channel, _ZERO)),
-                    Float(time_offset + min(time_exit_channel, remaining_exit_z)),
-                )
-            elif time_next < remaining_exit_z:
-                return Float(time_offset + time_next), _INF
-            else:
-                return _INF, _NEG_INF
+        if dir_v2 != 0.0:
+            time_exit_cell_2 = max(Float((-cell_side_limit - pos_u2) * inv_v2), Float((cell_side_limit - pos_u2) * inv_v2))
+        else:
+            time_exit_cell_2 = _INF
 
-        return time_next, _INF
+        if dir_v3 != 0.0:
+            time_exit_cell_3 = max(Float((-cell_side_limit - pos_u3) * inv_v3), Float((cell_side_limit - pos_u3) * inv_v3))
+        else:
+            time_exit_cell_3 = _INF
+
+        time_exit_cell = min(time_exit_cell_1, time_exit_cell_2, time_exit_cell_3)
+        step_advance = Float(max(time_exit_cell, _ZERO) + GEOMETRY_EPSILON)
+        if (not np.isfinite(time_exit_cell)) or (accum_t + step_advance >= remaining_exit_z):
+            hit_step_cap = False
+            break
+        accum_t = Float(accum_t + step_advance)
+
+    if hit_step_cap and accum_t > 0.0 and accum_t < remaining_exit_z:
+        if time_offset == 0.0:
+            return Float(time_offset + accum_t), _INF
+        return _INF, _NEG_INF
+
+    if time_offset > 0.0:
+        return _INF, _NEG_INF
+
+    return max(remaining_exit_z, GEOMETRY_EPSILON), _INF
 
 
 @njit(cache=True)

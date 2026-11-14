@@ -2,8 +2,9 @@
 Модуль загрузки и хранения базы данных материалов из HDF5-таблиц NIST.
 """
 
-from collections import namedtuple
 from itertools import count
+from pathlib import Path
+from types import MappingProxyType
 from typing import Dict
 
 from h5py import File
@@ -13,18 +14,18 @@ from core.materials.atomic_properties import element_symbol
 from core.materials.materials import Material
 from core.other.typing_definitions import Float
 
+_TABLES_DIR: Path = Path(__file__).resolve().parents[2] / "tables"
+
 
 class MaterialDataBase(Dict[str, Material]):
     """Словарь-база данных материалов, загружаемых из HDF5-файла."""
 
-    counter = count(1)
+    _counter: count
     _base_name: str
 
     def __init__(self, base_name: str = 'NIST Materials') -> None:
         super().__init__()
         self._base_name = base_name
-        vacuum_material = Material()
-        self.update({vacuum_material.name: vacuum_material})
         self._load_materials()
 
     @property
@@ -37,8 +38,20 @@ class MaterialDataBase(Dict[str, Material]):
         self._base_name = value
         self._load_materials()
 
+    def _resolve_table_path(self) -> Path:
+        candidate_path = Path(self._base_name)
+        if candidate_path.suffix == ".h5" and candidate_path.is_file():
+            return candidate_path
+        return _TABLES_DIR / f"{self._base_name}.h5"
+
     def _load_materials(self) -> None:
-        with File(f'tables/{self._base_name}.h5', 'r') as file:
+        self.clear()
+        self._counter = count(1)
+        vacuum_material = Material()
+        self.update({vacuum_material.name: vacuum_material})
+
+        table_path = self._resolve_table_path()
+        with File(table_path, 'r') as file:
             for group_name, material_type_group in file.items():
                 for material_name, material_group in material_type_group.items():
                     material_type = str(group_name)
@@ -54,13 +67,12 @@ class MaterialDataBase(Dict[str, Material]):
                         z_to_a_ratio = Float(np.copy(material_group['Z\\A']))
                     else:
                         z_to_a_ratio = Float(0.5)
-                    mat_id = next(self.counter)
-                    composition_tuple = namedtuple('composition', list(composition_dict.keys()))(**composition_dict)
+                    mat_id = next(self._counter)
                     material = Material(
                         str(material_name),
                         material_type,
                         density,
-                        composition_tuple,
+                        MappingProxyType(composition_dict),
                         z_to_a_ratio,
                         mat_id,
                     )

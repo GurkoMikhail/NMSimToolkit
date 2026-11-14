@@ -1,19 +1,25 @@
+import logging
 import math
 import numpy as np
 
+from core.geometry.flattened_scene import FlattenedScene
 from core.geometry.geometries import Box
 from core.geometry.volumes import Volume
+from core.geometry.voxel_volumes import WoodcockVoxelVolume
 from core.materials.attenuation_database import _interpolate_element_on_material_grid
-from core.materials.material_bank import MaterialBank, MaterialInfoDType, MaterialPointerDType
-from core.materials.materials import Material
-from core.other.typing_definitions import Float, Index
-from core.physics.physics_buffer import AtomicRelaxationBank
+from core.materials.material_bank import MaterialBank, MaterialPointerDType
+from core.materials.materials import Material, MaterialArray
+from core.other.typing_definitions import Charge, Energy, Float, Index
+from core.physics.interaction_buffers import RNGContext
+from core.physics.physics_buffer import AtomicRelaxationBank, PhysicsBuffer
 from core.physics.physics_compiler import PhysicsCompiler
+from core.physics.processes_kernels import _sample_ionized_subshell_scalar
 from core.physics.physics_kernels import (
     _compute_log_1d_array,
     _compute_log_2d_array,
     _compute_log_energy_and_bin,
     _get_macroscopic_cross_sections,
+    _get_woodcock_majorant_lac,
     _locate_energy_interval,
     _locate_row,
 )
@@ -51,7 +57,6 @@ def test_build_element_csr_basic():
     materials_list = [mat1, mat3, mat5]
     capacity = 11
 
-    mat_info = np.zeros(capacity, dtype=MaterialInfoDType)
     mat_pointers = np.zeros(capacity, dtype=MaterialPointerDType)
     lookup_num_bins = 4
     mat_pointers[1]['start_idx'] = 0
@@ -69,7 +74,6 @@ def test_build_element_csr_basic():
     log_e_min = Float(np.log(0.01))
     log_e_max = Float(np.log(1.0))
     mat_bank = MaterialBank(
-        mat_info_buffer=mat_info,
         mat_pointers=mat_pointers,
         physics_energy_grid=physics_energy_grid,
         physics_lac_table=physics_lac_table,
@@ -548,7 +552,6 @@ def test_two_level_log_index_bitwise_equivalence() -> None:
     grid_min = np.array([1.0e-3, 20.0, 0.5], dtype=Float)
     lacs_min = np.array([[10.0, 2.0, 0.5], [0.01, 0.05, 0.0], [1.5, 0.3, 0.1]], dtype=Float)
     bank_min = MaterialBank(
-        mat_info_buffer=np.zeros(2, dtype=MaterialInfoDType),
         mat_pointers=mat_pointers_min,
         physics_energy_grid=grid_min,
         physics_lac_table=lacs_min,
@@ -674,36 +677,23 @@ def test_material_bank_validate_invariants() -> None:
 def _sample_subshell_and_vose_lines_kernel(
     target_z: int,
     photon_energy: Float,
-    u_shell_arr: np.ndarray,
+    rng_ctx: RNGContext,
     u_bin_arr: np.ndarray,
     u_coin_arr: np.ndarray,
     relaxation_bank: AtomicRelaxationBank,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Тестовое @njit-ядро выборки ионизированной подоболочки по jump_cumulative_weight
+    Тестовое @njit-ядро выборки ионизированной подоболочки по EPDL2017 subshell_fraction
     и O(1) выборки радиационной и Оже-линии по таблицам Воза из AtomicRelaxationBank.
     """
-    num_samples = u_shell_arr.shape[0]
+    num_samples = u_bin_arr.shape[0]
     sampled_local_shells = np.empty(num_samples, dtype=np.int32)
     sampled_rad_indices = np.empty(num_samples, dtype=np.int32)
     sampled_auger_indices = np.empty(num_samples, dtype=np.int32)
 
     s_start = int(relaxation_bank.shell_offsets[target_z])
     s_end = int(relaxation_bank.shell_offsets[target_z + 1])
-    num_shells = s_end - s_start
 
-    open_count = 0
-    for local_idx in range(num_shells):
-        if relaxation_bank.binding_energy[s_start + local_idx] <= photon_energy:
-            open_count = local_idx + 1
-        else:
-            break
-
-    total_weight = (
-        Float(1.0)
-        if open_count == 0
-        else relaxation_bank.jump_cumulative_weight[s_start + open_count - 1]
-    )
     k_global_shell = s_end - 1
     l_start = int(relaxation_bank.line_offsets[k_global_shell])
     l_end = int(relaxation_bank.line_offsets[k_global_shell + 1])
@@ -714,16 +704,13 @@ def _sample_subshell_and_vose_lines_kernel(
     n_auger = a_end - a_start
 
     for idx in range(num_samples):
-        target_w = u_shell_arr[idx] * total_weight
-        if target_w < 1.0 or open_count == 0:
-            sampled_local_shells[idx] = -1
-        else:
-            chosen = open_count - 1
-            for local_s in range(open_count):
-                if relaxation_bank.jump_cumulative_weight[s_start + local_s] > target_w:
-                    chosen = local_s
-                    break
-            sampled_local_shells[idx] = chosen
+        sampled_local_shell = _sample_ionized_subshell_scalar(
+            Charge(target_z),
+            Energy(photon_energy),
+            relaxation_bank,
+            rng_ctx,
+        )
+        sampled_local_shells[idx] = int(sampled_local_shell)
 
         bin_r = int(u_bin_arr[idx] * n_lines)
         if bin_r >= n_lines:
@@ -747,7 +734,7 @@ def _sample_subshell_and_vose_lines_kernel(
 def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     """
     Проверка компиляции AtomicRelaxationBank в PhysicsCompiler и O(1) выборки
-    подоболочек (по правилу скачков поглощения) и радиационных/Оже-линий (по таблицам Воза) в Numba.
+    подоболочек (по EPDL2017 subshell_fraction) и радиационных/Оже-линий (по таблицам Воза) в Numba.
     """
     compiler = PhysicsCompiler()
     processes = [
@@ -762,7 +749,19 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     )
     scene.add_child(world_vol)
 
-    physics_buf = compiler.compile_scene(scene, processes)
+    physics_buf = compiler.compile_scene(
+        scene,
+        processes,
+        enable_atomic_relaxation=True,
+        photon_production_cut=Float(2.5 * units.keV),
+    )
+    assert physics_buf.enable_atomic_relaxation is True
+    assert float(physics_buf.photon_production_cut) == pytest.approx(float(2.5 * units.keV))
+    with pytest.raises(ValueError, match="photon_production_cut"):
+        compiler.compile_scene(scene, processes, enable_atomic_relaxation=True, photon_production_cut=Float(0.0))
+    with pytest.raises(ValueError, match="photon_production_cut"):
+        compiler.compile_scene(scene, processes, enable_atomic_relaxation=True, photon_production_cut=Float(np.nan))
+
     scene_rel_bank = physics_buf.relaxation_bank
 
     # 1. В compile_scene AtomicRelaxationBank формируется строго по уникальным элементам сцены (Pb, Z=82):
@@ -771,23 +770,37 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     assert scene_rel_bank.shell_offsets.shape == (102,)
     assert int(scene_rel_bank.shell_offsets[-1]) == 9
     assert int(scene_rel_bank.shell_offsets[83] - scene_rel_bank.shell_offsets[82]) == 9
+    assert int(scene_rel_bank.elem_grid_offsets[83] - scene_rel_bank.elem_grid_offsets[82]) > 0
+    assert int(scene_rel_bank.elem_prob_offsets[83] - scene_rel_bank.elem_prob_offsets[82]) > 0
     for z_idx in range(101):
         if z_idx != 82:
             assert int(scene_rel_bank.shell_offsets[z_idx + 1] - scene_rel_bank.shell_offsets[z_idx]) == 0
+            assert int(scene_rel_bank.elem_grid_offsets[z_idx + 1] - scene_rel_bank.elem_grid_offsets[z_idx]) == 0
+            assert int(scene_rel_bank.elem_prob_offsets[z_idx + 1] - scene_rel_bank.elem_prob_offsets[z_idx]) == 0
 
     # 2. Структурные и физические инварианты полного AtomicRelaxationBank по всем Z = 1..92
     rel_bank = compiler._build_atomic_relaxation_bank(processes)
     assert rel_bank.shell_offsets.dtype == Index
     assert rel_bank.shell_offsets.shape == (102,)
+    assert rel_bank.elem_grid_offsets.dtype == Index
+    assert rel_bank.elem_grid_offsets.shape == (102,)
+    assert rel_bank.elem_prob_offsets.dtype == Index
+    assert rel_bank.elem_prob_offsets.shape == (102,)
     assert int(rel_bank.shell_offsets[0]) == 0
     assert np.all(np.diff(rel_bank.shell_offsets) >= 0)
+    assert int(rel_bank.elem_grid_offsets[0]) == 0
+    assert np.all(np.diff(rel_bank.elem_grid_offsets) >= 0)
+    assert int(rel_bank.elem_prob_offsets[0]) == 0
+    assert np.all(np.diff(rel_bank.elem_prob_offsets) >= 0)
 
     total_shells = int(rel_bank.shell_offsets[-1])
+    total_grids = int(rel_bank.elem_grid_offsets[-1])
+    total_probs = int(rel_bank.elem_prob_offsets[-1])
+    assert rel_bank.elem_energy_grid.shape == (total_grids,) and rel_bank.elem_energy_grid.dtype == Float
+    assert rel_bank.elem_log_energy_grid.shape == (total_grids,) and rel_bank.elem_log_energy_grid.dtype == Float
+    np.testing.assert_allclose(rel_bank.elem_log_energy_grid, np.log(rel_bank.elem_energy_grid), rtol=1e-13, atol=0.0)
+    assert rel_bank.subshell_fraction.shape == (total_probs,) and rel_bank.subshell_fraction.dtype == Float
     assert rel_bank.binding_energy.shape == (total_shells,) and rel_bank.binding_energy.dtype == Float
-    assert (
-        rel_bank.jump_cumulative_weight.shape == (total_shells,)
-        and rel_bank.jump_cumulative_weight.dtype == Float
-    )
     assert rel_bank.fluorescence_yield.shape == (total_shells,) and rel_bank.fluorescence_yield.dtype == Float
     assert rel_bank.decay_constant.shape == (total_shells,) and rel_bank.decay_constant.dtype == Float
     assert rel_bank.line_offsets.shape == (total_shells + 1,) and rel_bank.line_offsets.dtype == Index
@@ -800,17 +813,32 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     assert rel_bank.line_energy.shape == (total_lines,) and rel_bank.line_energy.dtype == Float
     assert rel_bank.line_prob.shape == (total_lines,) and rel_bank.line_prob.dtype == Float
     assert rel_bank.line_alias.shape == (total_lines,) and rel_bank.line_alias.dtype == np.int32
+    assert rel_bank.line_vacancy_shell.shape == (total_lines,) and rel_bank.line_vacancy_shell.dtype == Index
     assert rel_bank.auger_energy.shape == (total_auger,) and rel_bank.auger_energy.dtype == Float
     assert rel_bank.auger_prob.shape == (total_auger,) and rel_bank.auger_prob.dtype == Float
     assert rel_bank.auger_alias.shape == (total_auger,) and rel_bank.auger_alias.dtype == np.int32
+    assert rel_bank.auger_vacancy_shell_1.shape == (total_auger,) and rel_bank.auger_vacancy_shell_1.dtype == Index
+    assert rel_bank.auger_vacancy_shell_2.shape == (total_auger,) and rel_bank.auger_vacancy_shell_2.dtype == Index
 
     for z_val in range(1, 93):
         s_start = int(rel_bank.shell_offsets[z_val])
         s_end = int(rel_bank.shell_offsets[z_val + 1])
+        g_s = int(rel_bank.elem_grid_offsets[z_val])
+        g_e = int(rel_bank.elem_grid_offsets[z_val + 1])
+        p_s = int(rel_bank.elem_prob_offsets[z_val])
+        p_e = int(rel_bank.elem_prob_offsets[z_val + 1])
+        n_shells_z = s_end - s_start
+        n_grid_z = g_e - g_s
+        assert p_e - p_s == n_grid_z * n_shells_z
+
         if s_end > s_start:
+            frac_matrix = rel_bank.subshell_fraction[p_s:p_e].reshape(n_grid_z, n_shells_z)
+            assert np.all(frac_matrix >= 0.0)
+            assert np.all(np.sum(frac_matrix, axis=1) <= 1.0 + 1e-12)
+            assert np.all(np.diff(rel_bank.elem_energy_grid[g_s:g_e]) >= 0.0)
             z_binds = rel_bank.binding_energy[s_start:s_end]
             assert np.all(z_binds > 0.0)
-            if s_end - s_start > 1:
+            if n_shells_z > 1:
                 assert np.all(np.diff(z_binds) > 0.0)
             for g_shell in range(s_start, s_end):
                 bind_val = float(rel_bank.binding_energy[g_shell])
@@ -822,6 +850,9 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
                     assert np.all(rel_bank.line_energy[l_s:l_e] <= bind_val)
                     assert np.all((rel_bank.line_prob[l_s:l_e] >= 0.0) & (rel_bank.line_prob[l_s:l_e] <= 1.0))
                     assert np.all((rel_bank.line_alias[l_s:l_e] >= 0) & (rel_bank.line_alias[l_s:l_e] < l_cnt))
+                    for vac in rel_bank.line_vacancy_shell[l_s:l_e]:
+                        vac_i = int(vac)
+                        assert vac_i == -1 or (s_start <= vac_i < s_end and float(rel_bank.binding_energy[vac_i]) < bind_val)
                 a_s = int(rel_bank.auger_offsets[g_shell])
                 a_e = int(rel_bank.auger_offsets[g_shell + 1])
                 a_cnt = a_e - a_s
@@ -830,6 +861,10 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
                     assert np.all(rel_bank.auger_energy[a_s:a_e] <= bind_val)
                     assert np.all((rel_bank.auger_prob[a_s:a_e] >= 0.0) & (rel_bank.auger_prob[a_s:a_e] <= 1.0))
                     assert np.all((rel_bank.auger_alias[a_s:a_e] >= 0) & (rel_bank.auger_alias[a_s:a_e] < a_cnt))
+                    for vac_arr in (rel_bank.auger_vacancy_shell_1[a_s:a_e], rel_bank.auger_vacancy_shell_2[a_s:a_e]):
+                        for vac in vac_arr:
+                            vac_i = int(vac)
+                            assert vac_i == -1 or (s_start <= vac_i < s_end and float(rel_bank.binding_energy[vac_i]) < bind_val)
 
     # Для водорода (Z=1) и неона (Z=10) нет краев в диапазоне [1 кэВ, 20 МэВ]
     for light_z in (0, 1, 10):
@@ -838,16 +873,25 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     # Для свинца (Z=82) 9 подоболочек: M5, M4, M3, M2, M1, L3, L2, L1, K
     pb_z = 82
     pb_rel_ref = attenuation_database.get_element_relaxation("Pb")
+    pb_energies_ref = np.asarray(attenuation_database.elements_MAC["Pb"]["Energy"], dtype=Float)
     pb_s_start = int(rel_bank.shell_offsets[pb_z])
     pb_s_end = int(rel_bank.shell_offsets[pb_z + 1])
+    pb_g_start = int(rel_bank.elem_grid_offsets[pb_z])
+    pb_g_end = int(rel_bank.elem_grid_offsets[pb_z + 1])
+    pb_p_start = int(rel_bank.elem_prob_offsets[pb_z])
+    pb_p_end = int(rel_bank.elem_prob_offsets[pb_z + 1])
     assert pb_s_end - pb_s_start == 9
+    np.testing.assert_array_equal(
+        rel_bank.elem_energy_grid[pb_g_start:pb_g_end],
+        pb_energies_ref,
+    )
+    np.testing.assert_array_equal(
+        rel_bank.subshell_fraction[pb_p_start:pb_p_end].reshape(pb_energies_ref.size, 9),
+        pb_rel_ref.subshell_fraction,
+    )
     np.testing.assert_array_equal(
         rel_bank.binding_energy[pb_s_start:pb_s_end],
         pb_rel_ref.binding_energy,
-    )
-    np.testing.assert_array_equal(
-        rel_bank.jump_cumulative_weight[pb_s_start:pb_s_end],
-        pb_rel_ref.jump_cumulative_weight[1:],
     )
     np.testing.assert_array_equal(
         rel_bank.fluorescence_yield[pb_s_start:pb_s_end],
@@ -861,28 +905,38 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     # Статистическая проверка выборки подоболочек и линий К-оболочки свинца при E_gamma = 100 кэВ > E_K
     num_samples = 200_000
     rng = np.random.default_rng(np.random.SeedSequence(20261027))
-    u_shell = rng.uniform(0.0, 1.0, size=num_samples).astype(Float)
+    rng_ctx = RNGContext.from_numpy_rng(rng)
     u_bin = rng.uniform(0.0, 1.0, size=num_samples).astype(Float)
     u_coin = rng.uniform(0.0, 1.0, size=num_samples).astype(Float)
 
+    probe_energy = Float(100.0 * units.keV)
     sampled_shells, sampled_rad, sampled_auger = _sample_subshell_and_vose_lines_kernel(
         pb_z,
-        Float(100.0 * units.keV),
-        u_shell,
+        probe_energy,
+        rng_ctx,
         u_bin,
         u_coin,
         rel_bank,
     )
 
-    # 1. Проверка вероятностей выбора ионизированной оболочки по скачкам поглощения
-    cum_w = pb_rel_ref.jump_cumulative_weight
-    total_w = float(cum_w[-1])
-    expected_outer_prob = 1.0 / total_w
+    # 1. Проверка вероятностей выбора ионизированной оболочки по EPDL2017 subshell_fraction
+    lo_idx = int(np.searchsorted(pb_energies_ref, probe_energy, side="right")) - 1
+    lo_idx = max(0, min(lo_idx, pb_energies_ref.size - 2))
+    hi_idx = lo_idx + 1
+    log_e_lo = math.log(float(pb_energies_ref[lo_idx]))
+    log_e_hi = math.log(float(pb_energies_ref[hi_idx]))
+    t_interp = 0.0 if log_e_hi <= log_e_lo else (math.log(float(probe_energy)) - log_e_lo) / (log_e_hi - log_e_lo)
+    expected_probs = (
+        pb_rel_ref.subshell_fraction[lo_idx] * (1.0 - t_interp)
+        + pb_rel_ref.subshell_fraction[hi_idx] * t_interp
+    )
+    expected_probs = np.where(pb_rel_ref.binding_energy <= float(probe_energy), expected_probs, 0.0)
+    expected_outer_prob = max(0.0, 1.0 - float(np.sum(expected_probs)))
     actual_outer_prob = float(np.mean(sampled_shells == -1))
     assert abs(actual_outer_prob - expected_outer_prob) < 3e-3
 
     for local_s in range(9):
-        expected_s_prob = float(cum_w[local_s + 1] - cum_w[local_s]) / total_w
+        expected_s_prob = float(expected_probs[local_s])
         actual_s_prob = float(np.mean(sampled_shells == local_s))
         assert abs(actual_s_prob - expected_s_prob) < 4e-3
 
@@ -901,6 +955,148 @@ def test_build_atomic_relaxation_bank_and_vose_sampling() -> None:
     auger_counts = np.bincount(sampled_auger, minlength=len(ref_auger_probs))
     empirical_auger_probs = auger_counts / float(num_samples)
     np.testing.assert_allclose(empirical_auger_probs, ref_auger_probs, rtol=0.0, atol=4e-3)
+
+
+def test_woodcock_majorant_bank_exact_envelope_and_k_edges() -> None:
+    """
+    Проверка Варианта Б WoodcockMajorantBank: точная поточечная огибающая максимума
+    полных LAC по объединенной сетке энергий с сохранением дублей краев поглощения I и Pb.
+    """
+    compiler = PhysicsCompiler()
+    processes = [
+        PhotoelectricEffect(attenuation_database=attenuation_database),
+        ComptonScattering(attenuation_database=attenuation_database),
+        CoherentScattering(attenuation_database=attenuation_database),
+    ]
+    nai: Material = material_database["Sodium Iodide"]
+    lead: Material = material_database["Pb"]
+    air: Material = material_database["Air, Dry (near sea level)"]
+
+    mat_dist = MaterialArray((2, 2, 2))
+    mat_dist[:, :, :] = nai
+    mat_dist[0, 0, 0] = lead
+
+    world = Volume(
+        geometry=Box(Float(200.0 * units.mm), Float(200.0 * units.mm), Float(200.0 * units.mm)),
+        material=air,
+        name="World",
+    )
+    voxel_vol = WoodcockVoxelVolume(
+        voxel_size=Float(5.0 * units.mm),
+        material_distribution=mat_dist,
+        name="MixedVoxelVolume",
+    )
+    world.add_child(voxel_vol)
+    src = Source.from_point(
+        activity=Float(1000.0 * units.Bq),
+        energy=Float(0.1405 * units.MeV),
+        half_life=Float(np.inf),
+        name="Src",
+    )
+    world.add_child(src)
+
+    phys_buf = compiler.compile_scene(world, processes)
+    voxel_vol_idx = next(
+        idx for idx, (vol, _, _) in enumerate(FlattenedScene(world).flat_list) if vol is voxel_vol
+    )
+    assert int(phys_buf.majorant_material_map[voxel_vol_idx]) == -1
+    assert int(phys_buf.woodcock_majorant_bank.volume_set_map[voxel_vol_idx]) >= 0
+
+    @njit(cache=True)
+    def _eval_envelope_kernel(
+        energies: np.ndarray,
+        vol_id: Index,
+        nai_id: Index,
+        lead_id: Index,
+        p_buf: PhysicsBuffer,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        num_e = energies.shape[0]
+        maj_vals = np.empty(num_e, dtype=Float)
+        true_max_vals = np.empty(num_e, dtype=Float)
+        tmp_lacs = np.empty(3, dtype=Float)
+        for i in range(num_e):
+            ene = Float(energies[i])
+            log_e, log_bin = _compute_log_energy_and_bin(ene, p_buf.material_bank)
+            maj_vals[i] = _get_woodcock_majorant_lac(
+                ene, log_e, log_bin, vol_id, p_buf.woodcock_majorant_bank
+            )
+            _get_macroscopic_cross_sections(ene, log_e, log_bin, nai_id, p_buf.material_bank, tmp_lacs)
+            tot_nai = tmp_lacs[0] + tmp_lacs[1] + tmp_lacs[2]
+            _get_macroscopic_cross_sections(ene, log_e, log_bin, lead_id, p_buf.material_bank, tmp_lacs)
+            tot_lead = tmp_lacs[0] + tmp_lacs[1] + tmp_lacs[2]
+            true_max_vals[i] = tot_nai if tot_nai >= tot_lead else tot_lead
+        return maj_vals, true_max_vals
+
+    # 5000 точек: лог-сетка по всему диапазону + плотное покрытие около K-краев I (~33.17 кэВ) и Pb (~13-88 кэВ)
+    log_band = np.geomspace(1.0 * units.keV, 20.0 * units.MeV, 3000)
+    iodine_band = np.linspace(32.5 * units.keV, 33.8 * units.keV, 1000)
+    lead_band = np.concatenate(
+        [
+            np.linspace(12.8 * units.keV, 16.0 * units.keV, 500),
+            np.linspace(87.5 * units.keV, 88.5 * units.keV, 500),
+        ]
+    )
+    test_energies = np.unique(np.concatenate([log_band, iodine_band, lead_band])).astype(Float)
+
+    maj_vals, true_max_vals = _eval_envelope_kernel(
+        test_energies,
+        Index(voxel_vol_idx),
+        Index(nai.ID),
+        Index(lead.ID),
+        phys_buf,
+    )
+    assert np.all(maj_vals >= true_max_vals)
+    # Запас LogSumExp-огибающей на широких интервалах между узлами [1 кэВ, 20 МэВ] ограничен < 2%,
+    # а на узлах объединённой сетки (и на краях поглощения) совпадает с максимумом до 1e-12.
+    assert np.all(maj_vals <= true_max_vals * 1.02)
+
+    node_s_idx = int(phys_buf.woodcock_majorant_bank.volume_set_map[voxel_vol_idx])
+    node_start = int(phys_buf.woodcock_majorant_bank.set_pointers[node_s_idx]["start_idx"])
+    node_len = int(phys_buf.woodcock_majorant_bank.set_pointers[node_s_idx]["length"])
+    node_energies = phys_buf.woodcock_majorant_bank.energy_grid[node_start : node_start + node_len]
+    # Сдвигаемся на +/-1e-6 от дублей краев, чтобы сверить оба односторонних предела огибающей
+    left_probes = node_energies * (1.0 - 1e-6)
+    right_probes = node_energies * (1.0 + 1e-6)
+    probe_energies = np.clip(
+        np.concatenate([left_probes, right_probes]),
+        float(node_energies[0]),
+        float(node_energies[-1]),
+    ).astype(Float)
+    probe_maj, probe_true_max = _eval_envelope_kernel(
+        probe_energies,
+        Index(voxel_vol_idx),
+        Index(nai.ID),
+        Index(lead.ID),
+        phys_buf,
+    )
+    assert np.all(probe_maj >= probe_true_max)
+    assert np.all(probe_maj <= probe_true_max * 1.005)
+
+
+def test_compile_scene_warns_above_pair_production_threshold(caplog) -> None:
+    """Проверка предупреждения компилятора физики при энергии спектра выше порога рождения пар 1.022 МэВ."""
+    compiler = PhysicsCompiler()
+    processes = [
+        PhotoelectricEffect(attenuation_database=attenuation_database),
+        ComptonScattering(attenuation_database=attenuation_database),
+        CoherentScattering(attenuation_database=attenuation_database),
+    ]
+    world = Volume(
+        geometry=Box(Float(100.0 * units.mm), Float(100.0 * units.mm), Float(100.0 * units.mm)),
+        material=material_database["Water, Liquid"],
+        name="World",
+    )
+    src = Source.from_point(
+        activity=Float(1000.0 * units.Bq),
+        energy=Float(1.5 * units.MeV),
+        half_life=Float(np.inf),
+        name="HighEnergySrc",
+    )
+    world.add_child(src)
+
+    with caplog.at_level(logging.WARNING, logger="core.physics.physics_compiler"):
+        compiler.compile_scene(world, processes)
+    assert "1.022" in caplog.text or "рождения пар" in caplog.text
 
 
 if __name__ == '__main__':

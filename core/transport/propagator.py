@@ -51,7 +51,7 @@ class ParticlePropagator:
         self.rng = np.random.default_rng() if rng is None else rng
 
         self.processes = [
-            process_cls(resolved_database, self.rng, process_col_idx=Index(col_idx))
+            process_cls(resolved_database, process_col_idx=Index(col_idx))
             for col_idx, process_cls in enumerate(resolved_processes)
         ]
         self.process_ids = np.array(

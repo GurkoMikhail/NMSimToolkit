@@ -450,6 +450,14 @@ class TestBindableFieldsAndRoundtrip(unittest.TestCase):
         self.assertEqual(len(spec2.lines), 2)
         np.testing.assert_allclose([line.probability for line in spec2.lines], [0.5, 0.5])
 
+        # 1D список энергий и 1D вероятностей + проверка контрактов
+        spec3 = DiscreteSpectrum.from_energies([100.0 * units.keV, 200.0 * units.keV], [0.25, 0.75])
+        np.testing.assert_allclose([line.probability for line in spec3.lines], [0.25, 0.75])
+        with self.assertRaises(TypeError):
+            DiscreteSpectrum(lines=([100.0 * units.keV, 1.0],))  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            DiscreteSpectrum.from_energies([[100.0 * units.keV, 1.0]])  # type: ignore[arg-type]
+
     def test_step_and_shoot_config_zipped_length_validation(self) -> None:
         """Проверка валидации несовпадающей длины zipped_variables в StepAndShootProtocolConfig."""
         with self.assertRaises(ValidationError):

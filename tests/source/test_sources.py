@@ -441,11 +441,10 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
             ],
             dtype=Float,
         )
-        spectrum = [
-            [Float(0.0489), Float(0.35)],
-            [Float(0.0746), Float(0.50)],
-            [Float(0.1405), Float(0.15)],
-        ]
+        spectrum = DiscreteSpectrum.from_energies(
+            [Float(0.0489), Float(0.0746), Float(0.1405)],
+            [Float(0.35), Float(0.50), Float(0.15)],
+        )
         src = Source.from_voxels(
             distribution=dist,
             activity=Float(5000.0 * units.Bq),
@@ -557,7 +556,7 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
 
         line_weights = np.array([0.18, 0.47, 0.25, 0.10], dtype=Float)
         line_energies = np.array([0.025, 0.049, 0.075, 0.140], dtype=Float)
-        spectrum = [[float(en), float(pr)] for en, pr in zip(line_energies, line_weights)]
+        spectrum = DiscreteSpectrum.from_energies(line_energies, line_weights)
 
         src = Source.from_voxels(
             distribution=dist,
@@ -829,10 +828,13 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
         self.assertTrue(np.all(np.diff(buf.spectrum_offsets) >= 0))
         self.assertEqual(int(buf.spectrum_offsets[-1]), total_lines)
 
+        has_continuous = bool(np.any(buf.spectrum_type == int(SpectrumType.CONTINUOUS_TRAPEZOID)))
+        expected_trapezoid_len = total_lines if has_continuous else 0
+
         self.assertEqual(buf.line_energy.dtype, Float)
-        self.assertEqual(buf.line_grid_high.shape, (total_lines,))
+        self.assertEqual(buf.line_grid_high.shape, (expected_trapezoid_len,))
         self.assertEqual(buf.line_grid_high.dtype, Float)
-        self.assertEqual(buf.line_pdf_ratio.shape, (total_lines,))
+        self.assertEqual(buf.line_pdf_ratio.shape, (expected_trapezoid_len,))
         self.assertEqual(buf.line_pdf_ratio.dtype, Float)
         self.assertEqual(buf.line_prob.shape, (total_lines,))
         self.assertEqual(buf.line_prob.dtype, Float)
@@ -889,7 +891,22 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
 
         self._assert_source_buffer_invariants(SourceBuffer.empty())
         self._assert_source_buffer_invariants(self.source_buffer)
-        self._assert_source_buffer_invariants(SourceCompiler().compile([valid_src]))
+        discrete_buf = SourceCompiler().compile([valid_src])
+        self._assert_source_buffer_invariants(discrete_buf)
+        self.assertEqual(discrete_buf.line_grid_high.shape, (0,))
+        self.assertEqual(discrete_buf.line_pdf_ratio.shape, (0,))
+
+        continuous_src = Source.from_point(
+            activity=Float(100.0 * units.Bq),
+            energy=ContinuousSpectrum(
+                energy_grid=np.array([0.1, 0.2, 0.4], dtype=Float),
+                pdf_values=np.array([1.0, 2.0, 0.5], dtype=Float),
+            ),
+        )
+        mixed_buf = SourceCompiler().compile([valid_src, continuous_src])
+        self._assert_source_buffer_invariants(mixed_buf)
+        self.assertEqual(mixed_buf.line_grid_high.shape, (int(mixed_buf.line_energy.shape[0]),))
+        self.assertEqual(mixed_buf.line_pdf_ratio.shape, (int(mixed_buf.line_energy.shape[0]),))
 
     def test_primitives_and_voxel_position_bit_identity(self) -> None:
         """
@@ -1104,7 +1121,7 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
             spatial=PointDistribution(),
             channels=(
                 RadiationChannel(
-                    species=ParticleSpecies.ELECTRON,
+                    species=ParticleSpecies.PHOTON,
                     spectrum=cont_spec,
                     angular=IsotropicAngular(),
                 ),
@@ -1132,8 +1149,24 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
         self.assertTrue(np.all((sampled_energies >= energy_grid[0]) & (sampled_energies <= energy_grid[-1])))
         np.testing.assert_array_equal(
             bank.state.species[:num_samples],
-            np.full(num_samples, int(ParticleSpecies.ELECTRON), dtype=Species),
+            np.full(num_samples, int(ParticleSpecies.PHOTON), dtype=Species),
         )
+
+        # Запрет неподдерживаемых нефотонных видов частиц на этапе компиляции (fail-fast)
+        for bad_species in (ParticleSpecies.ELECTRON, ParticleSpecies.POSITRON, ParticleSpecies.ALPHA):
+            bad_src = Source(
+                spatial=PointDistribution(),
+                channels=(
+                    RadiationChannel(
+                        species=bad_species,
+                        spectrum=cont_spec,
+                        angular=IsotropicAngular(),
+                    ),
+                ),
+                activity=Float(1000.0 * units.Bq),
+            )
+            with self.assertRaises(ValueError):
+                SourceCompiler().compile([bad_src])
 
         # 1. Критерий Колмогорова–Смирнова по точной аналитической кусочно-квадратичной CDF трапеций
         seg_widths = energy_grid[1:] - energy_grid[:-1]
@@ -1211,7 +1244,7 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
                     branching_ratio=br_photon,
                 ),
                 RadiationChannel(
-                    species=ParticleSpecies.ELECTRON,
+                    species=ParticleSpecies.PHOTON,
                     spectrum=ContinuousSpectrum(
                         energy_grid=np.array([0.05, 0.25, 0.50], dtype=Float),
                         pdf_values=np.array([1.0, 2.0, 0.2], dtype=Float),
@@ -1282,14 +1315,16 @@ class TestSourcesAndSourceBuffer(unittest.TestCase):
         )
         self.assertEqual(int(inj_cnt), num_quanta)
         emitted_species = bank.state.species[:num_quanta]
-        photon_cnt = int(np.count_nonzero(emitted_species == int(ParticleSpecies.PHOTON)))
-        electron_cnt = int(np.count_nonzero(emitted_species == int(ParticleSpecies.ELECTRON)))
-        self.assertEqual(photon_cnt + electron_cnt, num_quanta)
+        emitted_energies = bank.state.energy[:num_quanta]
+        self.assertTrue(np.all(emitted_species == int(ParticleSpecies.PHOTON)))
+        # Разделяем каналы по непересекающимся диапазонам энергий (дискретная 140.5 кэВ vs [50..500] кэВ, исключая 140.5 кэВ)
+        discrete_cnt = int(np.count_nonzero(np.isclose(emitted_energies, Float(0.1405 * units.MeV), atol=1e-9)))
+        cont_cnt = num_quanta - discrete_cnt
 
         total_br = float(br_photon + br_electron)
         exp_photons = num_quanta * (float(br_photon) / total_br)
         exp_electrons = num_quanta * (float(br_electron) / total_br)
-        _, p_val = stats.chisquare([photon_cnt, electron_cnt], f_exp=[exp_photons, exp_electrons])
+        _, p_val = stats.chisquare([discrete_cnt, cont_cnt], f_exp=[exp_photons, exp_electrons])
         self.assertGreater(float(p_val), 1e-3)
 
 
@@ -1602,7 +1637,7 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
             distribution=dist,
             voxel_size=Float(2.0 * units.mm),
             activity=Float(6000.0 * units.Bq),
-            energy=[(0.1405, 0.8), (0.511, 0.2)],
+            energy=DiscreteSpectrum.from_energies([0.1405, 0.511], [0.8, 0.2]),
             half_life=Float(1.5 * units.s),
         )
         src2 = Source.from_point(
@@ -1738,7 +1773,7 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
         mgr_quota.start()
         mgr_quota.join()
         self.assertEqual(int(mgr_quota.bank.count_array[0]), 125)
-        self.assertGreater(float(mgr_quota.global_timer), 0.0)
+        self.assertGreater(float(mgr_quota.primary_source.t_last), 0.0)
 
         def _drain_queue_chunks(mgr: SimulationManager) -> tuple[dict[str, NDArray], dict[str, NDArray]]:
             init_chunks: list[dict[str, NDArray]] = []
@@ -1795,9 +1830,9 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
             resume_state={
                 "initial_particle_id": s1_count,
                 "rng_state": mgr_s1.rng.bit_generator.state,
-                "t_ref": mgr_s1.t_ref,
-                "t_last": mgr_s1.t_last,
-                "pending_arrival_time": mgr_s1.pending_arrival_time,
+                "t_ref": mgr_s1.primary_source.t_ref,
+                "t_last": mgr_s1.primary_source.t_last,
+                "pending_arrival_time": mgr_s1.primary_source.pending_arrival_time,
             },
         )
         mgr_s2.start()
@@ -1839,41 +1874,38 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
 
     def test_inject_secondary_sources_kernel_tail_shift_and_poisson_delay(self) -> None:
         """
-        Проверка Фазы 3 (inject_secondary_sources_kernel и SecondarySource):
-        1. Пуассоновский розыгрыш времени испускания t_emit = t_act - ln(1 - u) / lambda_sec > t_act
-           и отсечка частиц с t_emit >= stop_time.
-        2. Сдвиг необработанного хвоста в начало SecondaryActivationBuffer при нехватке
-           свободных слотов в ParticleBank и последующая полная разрядка.
-        3. Сохранение parent_ID и выдача уникальных particle_ID из bank.count_array[0].
+        Проверка LIFO-разрядки SecondarySource и inject_secondary_sources_kernel:
+        1. Разрядка в порядке LIFO за O(1) с сохранением parent_ID, emission_time и выдачей
+           уникальных particle_ID из bank.count_array[0].
+        2. Нормировка ненулевого вектора направления и изотропный розыгрыш при нулевом векторе.
+        3. Отсечка записей с emission_time >= stop_time и Fail-Fast отказ для нефотонного species.
         """
-        relax_bank = PhysicsCompiler()._build_atomic_relaxation_bank(
-            [PhotoelectricEffect()],
-            unique_atomic_numbers=(82,),
-        )
-        act_buf = SecondaryActivationBuffer.allocate(capacity=10, enable_atomic_relaxation=True)
+        act_buf = SecondaryActivationBuffer.allocate(capacity=10)
 
-        # Записываем 5 точек активации (K-оболочка свинца Z=82, local_shell=0)
+        # Записываем 5 вторичных частиц: четные — с направленным вектором (0, 0, 2.5), нечетные — (0, 0, 0)
         for idx in range(5):
             act_buf.position.x[idx] = Float(idx + 1.0)
             act_buf.position.y[idx] = Float(idx + 2.0)
             act_buf.position.z[idx] = Float(idx + 3.0)
-            act_buf.direction.x[idx] = Float(0.0)
-            act_buf.direction.y[idx] = Float(0.0)
-            act_buf.direction.z[idx] = Float(1.0)
-            act_buf.activation_time[idx] = Time(10.0 + idx)
+            if idx % 2 == 0:
+                act_buf.direction.x[idx] = Float(0.0)
+                act_buf.direction.y[idx] = Float(0.0)
+                act_buf.direction.z[idx] = Float(2.5)
+            else:
+                act_buf.direction.x[idx] = Float(0.0)
+                act_buf.direction.y[idx] = Float(0.0)
+                act_buf.direction.z[idx] = Float(0.0)
+            act_buf.emission_time[idx] = Time(10.0 + idx)
             act_buf.energy[idx] = Energy(0.075 * units.MeV)
             act_buf.parent_ID[idx] = ID(100 + idx)
             act_buf.species[idx] = Species(ParticleSpecies.PHOTON)
-            act_buf.target_z[idx] = Charge(82)
-            act_buf.shell_idx[idx] = Index(0)
-            act_buf.process_id[idx] = ProcessID(0)
         act_buf.cursor[0] = Index(5)
 
-        sec_source = SecondarySource(act_buf, relax_bank, stop_time=Float(1000.0 * units.ns))
+        sec_source = SecondarySource(act_buf, stop_time=Float(1000.0 * units.ns))
         self.assertTrue(sec_source.has_pending)
         self.assertEqual(act_buf.cursor_value, 5)
 
-        # Банк емкостью всего 3 слота -> за первый вызов войдут только 3 частицы, а 2 сдвинутся в хвост
+        # Банк емкостью 3 слота -> LIFO снимает вершину стека [104, 103, 102], оставляя [100, 101]
         bank = ParticleBank.allocate(3)
         bank.count_array[0] = Index(500)
         rng = np.random.default_rng(12345)
@@ -1887,12 +1919,20 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
         self.assertEqual(int(next_slot_1), 3)
         self.assertEqual(int(bank.count_array[0]), 503)
         self.assertEqual(act_buf.cursor_value, 2)
-        np.testing.assert_array_equal(act_buf.parent_ID[:2], np.array([103, 104], dtype=ID))
+        np.testing.assert_array_equal(act_buf.parent_ID[:2], np.array([100, 101], dtype=ID))
         np.testing.assert_array_equal(bank.initial_state.ID[:3], np.array([500, 501, 502], dtype=ID))
-        np.testing.assert_array_equal(bank.initial_state.parent_ID[:3], np.array([100, 101, 102], dtype=ID))
-        self.assertTrue(np.all(bank.initial_state.emission_time[:3] > np.array([10.0, 11.0, 12.0])))
+        np.testing.assert_array_equal(bank.initial_state.parent_ID[:3], np.array([104, 103, 102], dtype=ID))
+        np.testing.assert_allclose(bank.initial_state.emission_time[:3], np.array([14.0, 13.0, 12.0]))
+        # Слот 0 (idx=4, directed) и слот 2 (idx=2, directed) нормируются к (0, 0, 1); слот 1 (idx=3) изотропен
+        np.testing.assert_allclose(bank.state.direction.z[[0, 2]], [1.0, 1.0], atol=1e-15)
+        dir_sq = (
+            bank.state.direction.x[:3] ** 2
+            + bank.state.direction.y[:3] ** 2
+            + bank.state.direction.z[:3] ** 2
+        )
+        np.testing.assert_allclose(dir_sq, np.ones(3), atol=1e-14)
 
-        # Освобождаем банк и разряжаем оставшиеся 2 записи
+        # Освобождаем банк и разряжаем оставшиеся 2 записи в порядке LIFO: [101, 100]
         bank.state.is_active[:] = False
         injected_2, _ = sec_source.replenish_bank(
             bank,
@@ -1901,24 +1941,36 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
         self.assertEqual(int(injected_2), 2)
         self.assertEqual(int(bank.count_array[0]), 505)
         self.assertFalse(sec_source.has_pending)
-        np.testing.assert_array_equal(bank.initial_state.parent_ID[:2], np.array([103, 104], dtype=ID))
+        np.testing.assert_array_equal(bank.initial_state.parent_ID[:2], np.array([101, 100], dtype=ID))
+
+        # Проверка отсечки по stop_time и Fail-Fast для неподдерживаемого вида частицы
+        act_buf.emission_time[0] = Time(1500.0 * units.ns)
+        act_buf.energy[0] = Energy(0.05 * units.MeV)
+        act_buf.parent_ID[0] = ID(777)
+        act_buf.species[0] = Species(ParticleSpecies.PHOTON)
+        act_buf.cursor[0] = Index(1)
+        bank.state.is_active[:] = False
+        injected_late, _ = sec_source.replenish_bank(bank, rng_ctx=rng_ctx)
+        self.assertEqual(int(injected_late), 0)
+        self.assertFalse(sec_source.has_pending)
+
+        act_buf.emission_time[0] = Time(1.0 * units.ns)
+        act_buf.species[0] = Species(ParticleSpecies.ELECTRON)
+        act_buf.cursor[0] = Index(1)
+        with self.assertRaises(ValueError):
+            sec_source.replenish_bank(bank, rng_ctx=rng_ctx)
 
     def test_particle_source_unified_interface_and_slot_competition(self) -> None:
         """
         Проверка единого базового интерфейса ParticleSource для PrimarySource и SecondarySource:
         1. Полиморфное наследование от ParticleSource и передача эстафетного курсора slot_cursor;
         2. Квотированная конкуренция за слоты ParticleBank через параметр max_slots;
-        3. Сохранение и восстановление состояния (export_state / restore_state) с автоматическим
-           перевыделением SecondaryActivationBuffer большей емкости без resize().
+        3. Сохранение и восстановление состояния PrimarySource (export_state / restore_state).
         """
         self.assertTrue(issubclass(PrimarySource, ParticleSource))
         self.assertTrue(issubclass(SecondarySource, ParticleSource))
 
-        relax_bank = PhysicsCompiler()._build_atomic_relaxation_bank(
-            [PhotoelectricEffect()],
-            unique_atomic_numbers=(82,),
-        )
-        act_buf = SecondaryActivationBuffer.allocate(capacity=8, enable_atomic_relaxation=True)
+        act_buf = SecondaryActivationBuffer.allocate(capacity=8)
         for idx in range(5):
             act_buf.position.x[idx] = Float(idx)
             act_buf.position.y[idx] = Float(0.0)
@@ -1926,13 +1978,10 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
             act_buf.direction.x[idx] = Float(0.0)
             act_buf.direction.y[idx] = Float(0.0)
             act_buf.direction.z[idx] = Float(1.0)
-            act_buf.activation_time[idx] = Time(1.0)
+            act_buf.emission_time[idx] = Time(1.0)
             act_buf.energy[idx] = Energy(0.075 * units.MeV)
             act_buf.parent_ID[idx] = ID(200 + idx)
             act_buf.species[idx] = Species(ParticleSpecies.PHOTON)
-            act_buf.target_z[idx] = Charge(82)
-            act_buf.shell_idx[idx] = Index(0)
-            act_buf.process_id[idx] = ProcessID(0)
         act_buf.cursor[0] = Index(5)
 
         src_node = Source.from_point(
@@ -1949,7 +1998,6 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
         )
         sec_source = SecondarySource(
             activation_buffer=act_buf,
-            relaxation_bank=relax_bank,
             stop_time=Float(10.0 * units.s),
         )
         sources: tuple[ParticleSource, ...] = (sec_source, prim_source)
@@ -1979,25 +2027,13 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
         self.assertEqual(prim_source.emitted_particles, 3)
         self.assertTrue(sec_source.has_pending)
         self.assertTrue(prim_source.has_pending)
-        np.testing.assert_array_equal(bank.initial_state.parent_ID[:2], np.array([200, 201], dtype=ID))
+        np.testing.assert_array_equal(bank.initial_state.parent_ID[:2], np.array([204, 203], dtype=ID))
         np.testing.assert_array_equal(bank.initial_state.parent_ID[2:5], np.array([-1, -1, -1], dtype=ID))
         self.assertFalse(bool(bank.state.is_active[5]))
 
-        # Проверяем export_state / restore_state на обоих источниках (включая расширение емкости буфера)
-        sec_state = sec_source.export_state()
+        # Проверяем export_state / restore_state первичного источника
         prim_state = prim_source.export_state()
-        self.assertIsNotNone(sec_state)
         self.assertIsNotNone(prim_state)
-
-        small_sec = SecondarySource(
-            activation_buffer=SecondaryActivationBuffer.allocate(capacity=1, enable_atomic_relaxation=True),
-            relaxation_bank=relax_bank,
-            stop_time=Float(10.0 * units.s),
-        )
-        small_sec.restore_state(sec_state)
-        self.assertGreaterEqual(small_sec.activation_buffer.capacity, 3)
-        self.assertEqual(small_sec.activation_buffer.cursor_value, 3)
-        np.testing.assert_array_equal(small_sec.activation_buffer.parent_ID[:3], np.array([202, 203, 204], dtype=ID))
 
         restored_prim = PrimarySource(
             source_buffer=src_buf,
@@ -2059,7 +2095,7 @@ class TestPoissonSourceStreamPhase5(unittest.TestCase):
             key: np.concatenate([chunk[key] for chunk in init_list])
             for key in init_list[0]
         }
-        self.assertEqual(mgr.emitted_primaries, target_primaries)
+        self.assertEqual(mgr.primary_source.emitted_particles, target_primaries)
         total_histories = int(mgr.bank.count_array[0])
         self.assertGreater(total_histories, target_primaries + 20)
 

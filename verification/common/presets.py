@@ -297,11 +297,10 @@ def compute_total_linear_attenuation(
 
     active_processes: List[Process]
     if processes is None:
-        rng = np.random.default_rng(0)
         active_processes = [
-            PhotoelectricEffect(database_setting.attenuation_database, rng),
-            ComptonScattering(database_setting.attenuation_database, rng),
-            CoherentScattering(database_setting.attenuation_database, rng),
+            PhotoelectricEffect(database_setting.attenuation_database),
+            ComptonScattering(database_setting.attenuation_database),
+            CoherentScattering(database_setting.attenuation_database),
         ]
     else:
         active_processes = list(processes)

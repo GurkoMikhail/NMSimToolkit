@@ -886,7 +886,7 @@ class StepAndShootProcedureViewModel(CustomSweepProcedureViewModel):
 
             new_matrix = compute_orbit_matrix(
                 radius=eff_radius,
-                angle=orbit_angle,
+                angle=float(np.radians(orbit_angle)),
                 z=axial_position_z,
                 half_thickness=camera_view_model.half_thickness,
                 roll=roll_angle,
@@ -1134,6 +1134,7 @@ class StepAndShootProcedureViewModel(CustomSweepProcedureViewModel):
                         _, cam_angle, _, _ = extract_orbit_parameters(
                             cam_vm.local_matrix, half_thickness=cam_vm.half_thickness
                         )
+                        cam_angle = float(np.degrees(cam_angle)) % 360.0
                     else:
                         cam_angle = 0.0
                     extracted_head_angles.append(cam_angle)

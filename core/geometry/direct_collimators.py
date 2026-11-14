@@ -194,8 +194,8 @@ class DirectParallelCollimator(CompositeNode):
             return self._explicit_hole_material
         current_node = self.parent
         while current_node is not None:
-            if isinstance(current_node, Volume) and current_node.material is not None:
-                return current_node.material
+            if isinstance(current_node, Volume) and current_node.ambient_material is not None:
+                return current_node.ambient_material
             current_node = current_node.parent
         if "Vacuum" in settings.material_database:
             vacuum_mat: Material = settings.material_database["Vacuum"]

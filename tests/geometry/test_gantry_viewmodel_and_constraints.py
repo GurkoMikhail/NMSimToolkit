@@ -551,7 +551,7 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
         self.assertAlmostEqual(gantry_view_model.gantry_angle, 75.0)
 
         # 3. Изменение радиуса камеры -> обновление procedure.radius
-        cam1_angle = float(np.degrees(np.arctan2(camera_view_model_first.local_matrix[1, 3], camera_view_model_first.local_matrix[0, 3])) % 360.0)
+        cam1_angle = float(np.arctan2(camera_view_model_first.local_matrix[1, 3], camera_view_model_first.local_matrix[0, 3]))
         camera_view_model_first.local_matrix = compute_orbit_matrix(
             radius=320.0,
             angle=cam1_angle,
@@ -570,13 +570,13 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
         # 5. Динамическое добавление 3-й камеры на станину
         third_camera_view_model = create_default_gamma_camera_vm(name="Camera_3")
         third_camera_view_model.local_matrix = compute_orbit_matrix(
-            radius=290.0, angle=240.0, z=0.0, half_thickness=third_camera_view_model.half_thickness
+            radius=290.0, angle=float(np.radians(240.0)), z=0.0, half_thickness=third_camera_view_model.half_thickness
         )
         scene_view_model.add_node(gantry_view_model, third_camera_view_model)
 
         # Изменение радиуса добавленной камеры обновляет процедуру
         third_camera_view_model.local_matrix = compute_orbit_matrix(
-            radius=330.0, angle=240.0, z=0.0, half_thickness=third_camera_view_model.half_thickness
+            radius=330.0, angle=float(np.radians(240.0)), z=0.0, half_thickness=third_camera_view_model.half_thickness
         )
         self.assertAlmostEqual(procedure.radius, 330.0)
 
@@ -584,7 +584,7 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
         scene_view_model.remove_node(third_camera_view_model)
         # Изменение радиуса удаленной камеры больше не влияет на процедуру
         third_camera_view_model.local_matrix = compute_orbit_matrix(
-            radius=150.0, angle=240.0, z=0.0, half_thickness=third_camera_view_model.half_thickness
+            radius=150.0, angle=float(np.radians(240.0)), z=0.0, half_thickness=third_camera_view_model.half_thickness
         )
         self.assertAlmostEqual(procedure.radius, 330.0)
 
@@ -594,22 +594,22 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
         на различных углах орбиты, крена (roll), Z-позициях, толщинах и вырожденном R -> 0.
         """
         for radius_val in (50.0, 250.0, 480.0):
-            for angle_val in (0.0, 37.5, 90.0, 180.0, 270.0, 359.5):
+            for angle_val in np.radians((0.0, 37.5, 90.0, 180.0, 270.0, 359.5)):
                 for z_val in (-120.0, 0.0, 85.0):
-                    for roll_val in (-45.0, 0.0, 22.5, 135.0):
+                    for roll_val in np.radians((-45.0, 0.0, 22.5, 135.0)):
                         for ht_val in (0.0, 42.5):
                             mat = compute_orbit_matrix(
                                 radius=radius_val,
-                                angle=angle_val,
+                                angle=float(angle_val),
                                 z=z_val,
-                                roll=roll_val,
+                                roll=float(roll_val),
                                 half_thickness=ht_val,
                             )
                             ext_r, ext_angle, ext_z, ext_roll = extract_orbit_parameters(mat, half_thickness=ht_val)
                             self.assertAlmostEqual(ext_r, radius_val, places=6)
-                            self.assertAlmostEqual(ext_angle, angle_val % 360.0, places=6)
+                            self.assertAlmostEqual(ext_angle, float(angle_val % (2.0 * np.pi)), places=6)
                             self.assertAlmostEqual(ext_z, z_val, places=6)
-                            self.assertAlmostEqual(ext_roll, roll_val % 360.0, places=6)
+                            self.assertAlmostEqual(ext_roll, float(roll_val % (2.0 * np.pi)), places=6)
 
         # Вырожденный случай в начале координат (R_center = 0, half_thickness > 0 -> R клэмпится в 0.0)
         identity_mat = np.eye(4, dtype=np.float64)
@@ -631,9 +631,15 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
         parent.add_child(child)
         child.add_child(grandchild)
 
-        parent.local_matrix = compute_orbit_matrix(radius=200.0, angle=35.0, z=40.0, roll=15.0)
-        child.local_matrix = compute_orbit_matrix(radius=80.0, angle=120.0, z=-25.0, roll=-30.0)
-        grandchild.local_matrix = compute_orbit_matrix(radius=10.0, angle=210.0, z=5.0, roll=10.0)
+        parent.local_matrix = compute_orbit_matrix(
+            radius=200.0, angle=float(np.radians(35.0)), z=40.0, roll=float(np.radians(15.0))
+        )
+        child.local_matrix = compute_orbit_matrix(
+            radius=80.0, angle=float(np.radians(120.0)), z=-25.0, roll=float(np.radians(-30.0))
+        )
+        grandchild.local_matrix = compute_orbit_matrix(
+            radius=10.0, angle=float(np.radians(210.0)), z=5.0, roll=float(np.radians(10.0))
+        )
 
         # 1. Прямое вычисление global_matrix без кэширования
         expected_global = parent.local_matrix @ child.local_matrix @ grandchild.local_matrix
@@ -747,14 +753,14 @@ class TestGantryViewModelAndConstraints(unittest.TestCase):
             radius=250.0,
             angle=cam2_angle,
             z=cam2_z,
-            roll=33.0,
+            roll=float(np.radians(33.0)),
             half_thickness=cam2.half_thickness,
         )
 
         # Изменяем радиус процедуры -> roll второй камеры обязан сохраниться равным 33.0 град!
         procedure.radius = 300.0
         _, _, _, cam2_roll_after = extract_orbit_parameters(cam2.local_matrix, half_thickness=cam2.half_thickness)
-        self.assertAlmostEqual(cam2_roll_after, 33.0, places=5)
+        self.assertAlmostEqual(cam2_roll_after, float(np.radians(33.0)), places=5)
 
         # Подсчитываем число эмиссий local_transform_changed на камерах и гантри при касательном перетаскивании
         cam1_transforms: list[int] = []

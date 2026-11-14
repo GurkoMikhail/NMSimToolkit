@@ -4,5 +4,4 @@ processes_list = [
     PhotoelectricEffect,
     ComptonScattering,
     CoherentScattering,
-    # PairProduction
 ]

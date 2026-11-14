@@ -19,9 +19,9 @@
    I рода процедурой Холма–Бонферрони и масштабируемым от объема выборки N статистическим допуском.
 
 Документированные модельные ограничения:
-- Процесс рождения электрон-позитронных пар в кулоновском поле ядра и электронов (PairProduction,
-  пороги 2*m_e*c^2 = 1.022 МэВ и 4*m_e*c^2 = 2.044 МэВ) в текущей редакции ядра представлен
-  классом-заглушкой и не включен в таблицу макроскопических сечений MaterialBank; поэтому выше
+- Процесс рождения электрон-позитронных пар в кулоновском поле ядра и электронов
+  (пороги 2*m_e*c^2 = 1.022 МэВ и 4*m_e*c^2 = 2.044 МэВ) отложен до реализации транспорта
+  заряженных частиц и не включён в таблицу макроскопических сечений MaterialBank; поэтому выше
   1.022 МэВ полный линейный коэффициент ослабления учитывает только три фотонных процесса ЯМ-диапазона
   (фотоэффект, некогерентное и когерентное рассеяние).
 """
@@ -163,9 +163,10 @@ EXTERNAL_EDGE_JUMP_REFERENCE: dict[tuple[str, str], float] = {
 }
 
 DOCUMENTED_MODEL_LIMITATIONS: tuple[str, ...] = (
-    "Процесс рождения электрон-позитронных пар (PairProduction, порог 1.022 МэВ) представлен "
-    "классом-заглушкой и не включен в сумму макроскопических сечений MaterialBank; при E > 1.022 МэВ "
-    "полный коэффициент ослабления учитывает только фотоэффект, комптоновское и когерентное рассеяние.",
+    "Процесс рождения электрон-позитронных пар (порог 1.022 МэВ) отложен до реализации "
+    "транспорта заряженных частиц и не включён в сумму макроскопических сечений MaterialBank; "
+    "при E > 1.022 МэВ полный коэффициент ослабления учитывает только фотоэффект, комптоновское "
+    "и когерентное рассеяние.",
     "В многоэлементных средах парциальные доли выбора мишени ElementCSR линейно интерполируются "
     "по ln(E) между узлами объединенной сетки, что дает методическое расхождение <= 3.1e-4 относительно "
     "точной кусочно-степенной (log-log) интерполяции парциальных сечений Брэгга.",
@@ -218,8 +219,8 @@ class EdgeJumpMetric:
     reference_jump_ratio: float
     delta_vs_node_jump_rel_error: float
     jump_ratio_rel_error: float
-    relaxation_db_jump_ratio: float
-    relaxation_db_consistency_rel_error: float
+    epdl_implied_jump_ratio: float
+    epdl_vs_xcom_jump_rel_error: float
     passed: bool
 
 
@@ -598,7 +599,14 @@ def _run_edge_jump_audit(
                 raise ValueError(
                     f"Подоболочка '{req_label}' отсутствует в структуре ElementRelaxationData элемента '{elem_sym}'."
                 )
-            relaxation_db_jump = float(relaxation_data.jump_ratio[int(rel_shell_matches[0])])
+            rel_shell_idx = int(rel_shell_matches[0])
+            binding_energy_rel_error = (
+                abs(edge_energy - float(relaxation_data.binding_energy[rel_shell_idx]))
+                / max(edge_energy, 1e-30)
+            )
+            w_left = float(relaxation_data.subshell_fraction[left_node_idx, rel_shell_idx])
+            w_right = float(relaxation_data.subshell_fraction[right_node_idx, rel_shell_idx])
+            epdl_implied_jump = 1.0 / max(1.0 - w_right, 1e-30)
 
             if (elem_sym, req_label) not in EXTERNAL_EDGE_JUMP_REFERENCE:
                 raise ValueError(
@@ -621,9 +629,7 @@ def _run_edge_jump_audit(
             delta_vs_node_jump_rel_error = abs(delta_jump_ratio - node_jump_ratio) / max(node_jump_ratio, 1e-30)
 
             jump_ratio_rel_error = abs(node_jump_ratio - external_ref_jump) / max(external_ref_jump, 1e-30)
-            relaxation_db_consistency_rel_error = (
-                abs(node_jump_ratio - relaxation_db_jump) / max(relaxation_db_jump, 1e-30)
-            )
+            epdl_vs_xcom_jump_rel_error = abs(node_jump_ratio - epdl_implied_jump) / max(node_jump_ratio, 1e-30)
 
             delta_continuity_rel = abs(lac_at_edge - lac_above_delta) / max(lac_at_edge, 1e-30)
             passed = (
@@ -631,7 +637,10 @@ def _run_edge_jump_audit(
                 and (delta_continuity_rel < 1e-3)
                 and (delta_vs_node_jump_rel_error < 5e-4)
                 and (jump_ratio_rel_error < 1.5e-2)
-                and (relaxation_db_consistency_rel_error < 1e-12)
+                and (binding_energy_rel_error < 1e-14)
+                and (w_left == 0.0)
+                and (w_right > 0.0)
+                and (epdl_vs_xcom_jump_rel_error < 3.5e-2)
             )
 
             edge_metrics.append(
@@ -650,8 +659,8 @@ def _run_edge_jump_audit(
                     reference_jump_ratio=external_ref_jump,
                     delta_vs_node_jump_rel_error=delta_vs_node_jump_rel_error,
                     jump_ratio_rel_error=jump_ratio_rel_error,
-                    relaxation_db_jump_ratio=relaxation_db_jump,
-                    relaxation_db_consistency_rel_error=relaxation_db_consistency_rel_error,
+                    epdl_implied_jump_ratio=epdl_implied_jump,
+                    epdl_vs_xcom_jump_rel_error=epdl_vs_xcom_jump_rel_error,
                     passed=passed,
                 )
             )
@@ -1299,7 +1308,7 @@ def run_exp01_cross_sections_and_target_sampling(
         "nist_xcom_mac_anchor": ReferenceStandardType.EXTERNAL_STANDARD.value,
         "edge_jump_mcmaster_anchor": ReferenceStandardType.EXTERNAL_STANDARD.value,
         "o1_log_binning_vs_searchsorted": ReferenceStandardType.SELF_CONSISTENCY.value,
-        "edge_right_continuity_and_relaxation_db": ReferenceStandardType.SELF_CONSISTENCY.value,
+        "edge_right_continuity_and_epdl_threshold": ReferenceStandardType.SELF_CONSISTENCY.value,
         "bragg_additivity_nodal_and_internodal": ReferenceStandardType.KERNEL_ANALYTIC.value,
         "target_z_sampling_multinomial": ReferenceStandardType.KERNEL_ANALYTIC.value,
     }

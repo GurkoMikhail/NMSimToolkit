@@ -1,7 +1,8 @@
 """
 Воспроизводимый офлайн-скрипт генерации HDF5-базы массовых коэффициентов ослабления
 и атомной релаксации `tables/NIST XCOM Elements MAC.h5` по гибридной схеме:
-- сетка энергий, парциальные сечения, пороги подоболочек и скачки фотопоглощения — из NIST XCOM v3.1;
+- сетка энергий, полные/парциальные сечения и пороги подоболочек — из NIST XCOM v3.1;
+- парциальные фотоионизационные сечения подоболочек — из ENDF/B-VIII.0 EPDL (EPICS2017);
 - выходы флуоресценции, постоянные распада вакансий и спектры радиационных/Оже-переходов — из ENDF/B-VIII.0 EADL (EPICS2017).
 """
 
@@ -27,17 +28,19 @@ from core.materials.attenuation_database import (
 )
 from core.other.typing_definitions import Float, Index
 
-SCHEMA_VERSION: str = "2.1"
+SCHEMA_VERSION: str = "2.2"
 DATA_SOURCE: str = (
     "NIST XCOM Photon Cross Sections Database (NBSIR 87-3597, v3.1) + "
-    "ENDF/B-VIII.0 Atomic Relaxation Sublibrary (EADL / EPICS2017)"
+    "ENDF/B-VIII.0 EADL & EPDL (EPICS2017)"
 )
 NIST_XCOM_URL: str = "https://physics.nist.gov/cgi-bin/Xcom/xcom3_1"
 EADL_EPICS2017_URL: str = "https://gitlab.cern.ch/mbandier/epics2017/-/raw/master/EADL/EADL2017.ALL.txt"
+EPDL_EPICS2017_URL: str = "https://gitlab.cern.ch/mbandier/epics2017/-/raw/master/EPDL/EPDL2017.ALL.txt"
 
 SCRIPT_DIR: Path = Path(__file__).resolve().parent
 DEFAULT_REFERENCE_PATH: Path = SCRIPT_DIR / "nist_xcom_v3_1_reference.npz"
 DEFAULT_EADL_REFERENCE_PATH: Path = SCRIPT_DIR / "eadl_epics2017_reference.npz"
+DEFAULT_EPDL_REFERENCE_PATH: Path = SCRIPT_DIR / "epdl_epics2017_reference.npz"
 DEFAULT_OUTPUT_PATH: Path = SCRIPT_DIR.parent / "NIST XCOM Elements MAC.h5"
 
 PROCESS_DATASET_NAMES: Tuple[str, ...] = (
@@ -237,18 +240,139 @@ def parse_eadl_epics2017_text(eadl_text: str) -> Dict[str, NDArray[Any]]:
     return archive_dict
 
 
+def parse_epdl_epics2017_text(epdl_text: str) -> Dict[str, NDArray[Any]]:
+    """
+    Извлекает из текста файла библиотеки EPDL (EPICS2017 / ENDF/B-VIII.0, формат ENDL)
+    парциальные сечения фотоионизации электронных подоболочек (C=73, I=0, S=91) для Z = 1..100.
+    Сохраняет для каждого элемента CSR-таблицу энергий (в МэВ) и сечений (в барнах).
+    """
+    sections: List[List[str]] = []
+    current_lines: List[str] = []
+    for raw_line in epdl_text.splitlines():
+        if len(raw_line) >= 72 and raw_line[:71].strip() == "" and raw_line[71:72] == "1":
+            if current_lines:
+                sections.append(current_lines)
+                current_lines = []
+        elif raw_line.strip():
+            current_lines.append(raw_line)
+
+    if not sections:
+        raise ValueError("В тексте EPDL не найдено ни одной валидной секции данных.")
+
+    subshells_by_z: Dict[int, Dict[int, Tuple[NDArray[Float], NDArray[Float]]]] = {}
+    for sec in sections:
+        if len(sec) < 3:
+            continue
+        header1 = sec[0][2:] if sec[0].startswith("E+") else sec[0]
+        header2 = sec[1]
+        za_val = int(header1[0:6].strip())
+        atomic_z = za_val // 1000
+        c_code = int(header2[0:2].strip())
+        i_code = int(header2[2:5].strip())
+        s_code = int(header2[5:8].strip())
+        if c_code != 73 or i_code != 0 or s_code != 91:
+            continue
+
+        desig = int(round(_parse_endl_float(header2[20:32])))
+        if desig not in EADL_DESIGNATOR_TO_LABEL:
+            raise ValueError(f"Неизвестный дизайгнатор подоболочки EPDL {desig} для Z={atomic_z}.")
+
+        energies_list: List[float] = []
+        sigmas_list: List[float] = []
+        for line in sec[2:]:
+            tokens = line.split()
+            if len(tokens) >= 2:
+                energies_list.append(_parse_endl_float(tokens[0]))
+                sigmas_list.append(_parse_endl_float(tokens[1]))
+
+        if not energies_list:
+            continue
+
+        subshells_by_z.setdefault(atomic_z, {})[desig] = (
+            np.asarray(energies_list, dtype=Float),
+            np.asarray(sigmas_list, dtype=Float),
+        )
+
+    if not subshells_by_z:
+        raise ValueError("В тексте EPDL отсутствуют парциальные сечения фотоэффекта подоболочек (C=73, I=0, S=91).")
+
+    archive_dict: Dict[str, NDArray[Any]] = {}
+    for atomic_z in sorted(subshells_by_z.keys()):
+        shell_map = subshells_by_z[atomic_z]
+        designators = sorted(shell_map.keys())
+        num_shells = len(designators)
+        grid_offsets = np.zeros(num_shells + 1, dtype=Index)
+        e_chunks: List[NDArray[Float]] = []
+        s_chunks: List[NDArray[Float]] = []
+
+        cursor = 0
+        for idx, desig in enumerate(designators):
+            e_arr, s_arr = shell_map[desig]
+            e_chunks.append(e_arr)
+            s_chunks.append(s_arr)
+            cursor += int(e_arr.size)
+            grid_offsets[idx + 1] = Index(cursor)
+
+        prefix = f"Z{atomic_z}"
+        archive_dict[f"{prefix}_subshell_designator"] = np.asarray(designators, dtype=np.int32)
+        archive_dict[f"{prefix}_grid_offsets"] = grid_offsets
+        archive_dict[f"{prefix}_energy"] = np.concatenate(e_chunks) if e_chunks else np.empty(0, dtype=Float)
+        archive_dict[f"{prefix}_sigma"] = np.concatenate(s_chunks) if s_chunks else np.empty(0, dtype=Float)
+
+    return archive_dict
+
+
+def _interpolate_epdl_subshell(
+    energy_arr: NDArray[Float],
+    epdl_e: NDArray[Float],
+    epdl_s: NDArray[Float],
+    edge_energy: float | None,
+) -> NDArray[Float]:
+    """
+    Интерполирует парциальное фотоионизационное сечение подоболочки EPDL на энергетическую
+    сетку XCOM с учётом разрыва на пороге ионизации и log-log хода выше порога.
+    """
+    pos_mask = (epdl_e > 0.0) & (epdl_s > 0.0)
+    ep_e = epdl_e[pos_mask]
+    ep_s = epdl_s[pos_mask]
+    if ep_e.size == 0:
+        raise ValueError("Подоболочка EPDL не содержит положительных узлов сечения.")
+
+    result = np.zeros(energy_arr.size, dtype=Float)
+    log_ep_e = np.log(ep_e)
+    log_ep_s = np.log(ep_s)
+
+    if edge_energy is not None:
+        left_pos = int(np.searchsorted(energy_arr, edge_energy, side="left"))
+        start_idx = left_pos + 1
+        if start_idx >= energy_arr.size:
+            return result
+        query_e = energy_arr[start_idx:]
+        # Прижимает правый узел дублета XCOM к первому положительному узлу EPDL при сдвиге порога на доли кэВ
+        interp_log = np.interp(np.log(query_e), log_ep_e, log_ep_s)
+        result[start_idx:] = np.exp(interp_log).astype(Float, copy=False)
+        return result
+
+    above_mask = energy_arr >= ep_e[0]
+    if np.any(above_mask):
+        interp_log = np.interp(np.log(energy_arr[above_mask]), log_ep_e, log_ep_s)
+        result[above_mask] = np.exp(interp_log).astype(Float, copy=False)
+    return result
+
+
 def _build_element_relaxation_data(
     atomic_z: int,
     symbol: str,
     energy_arr: NDArray[Float],
-    pe_arr: NDArray[Float],
     edge_energy_arr: NDArray[Float],
     edge_label_arr: NDArray[np.str_],
     eadl_archive: Any,
+    epdl_archive: Any,
 ) -> ElementRelaxationData:
     """
     Формирует самосогласованную структуру ElementRelaxationData для элемента `symbol` (Z=`atomic_z`):
-    - пороги подоболочек и скачки поглощения извлекаются напрямую из краёв NIST XCOM;
+    - пороги подоболочек извлекаются напрямую из краёв NIST XCOM;
+    - парциальные фотоионизационные доли подоболочек `subshell_fraction` вычисляются из EPDL (EPICS2017);
     - выходы флуоресценции, постоянные распада и спектры переходов извлекаются из эталона EADL
       с приведением к единицам `hepunits` и ограничением энергии переходов E_line <= E_bind(Z, s).
     """
@@ -256,9 +380,16 @@ def _build_element_relaxation_data(
     desig_key = f"{prefix}_subshell_designator"
     if desig_key not in eadl_archive:
         raise ValueError(f"В эталонном архиве EADL отсутствуют данные для элемента '{symbol}' (Z={atomic_z}).")
+    if desig_key not in epdl_archive:
+        raise ValueError(f"В эталонном архиве EPDL отсутствуют данные для элемента '{symbol}' (Z={atomic_z}).")
 
     energy_scale = float(units.MeV)
     hbar_planck = float(units.hbar_Planck)
+
+    epdl_designators = np.asarray(epdl_archive[desig_key], dtype=np.int32)
+    epdl_offsets = np.asarray(epdl_archive[f"{prefix}_grid_offsets"], dtype=Index)
+    epdl_energies = np.asarray(epdl_archive[f"{prefix}_energy"], dtype=Float) * energy_scale
+    epdl_sigmas = np.asarray(epdl_archive[f"{prefix}_sigma"], dtype=Float)
 
     eadl_designators = np.asarray(eadl_archive[desig_key], dtype=np.int32)
     eadl_rad_width = np.asarray(eadl_archive[f"{prefix}_radiative_width"], dtype=Float) * energy_scale
@@ -279,8 +410,59 @@ def _build_element_relaxation_data(
 
     num_shells = int(edge_energy_arr.size)
     subshell_designator = np.zeros(num_shells, dtype=np.int32)
-    jump_ratio = np.zeros(num_shells, dtype=Float)
-    jump_cumulative_weight = np.ones(num_shells + 1, dtype=Float)
+    desig_to_edge_energy: Dict[int, float] = {}
+    for shell_idx in range(num_shells):
+        lbl_str = str(edge_label_arr[shell_idx])
+        if lbl_str not in EADL_LABEL_TO_DESIGNATOR:
+            raise ValueError(
+                f"Неизвестная метка края поглощения '{lbl_str}' у элемента '{symbol}' (Z={atomic_z})."
+            )
+        desig_val = EADL_LABEL_TO_DESIGNATOR[lbl_str]
+        subshell_designator[shell_idx] = np.int32(desig_val)
+        desig_to_edge_energy[desig_val] = float(edge_energy_arr[shell_idx])
+
+    epdl_curves_by_desig: Dict[int, NDArray[Float]] = {}
+    sigma_total_epdl = np.zeros(energy_arr.size, dtype=Float)
+    for epdl_idx, d_val in enumerate(epdl_designators):
+        d_int = int(d_val)
+        g_start = int(epdl_offsets[epdl_idx])
+        g_end = int(epdl_offsets[epdl_idx + 1])
+        curve = _interpolate_epdl_subshell(
+            energy_arr=energy_arr,
+            epdl_e=epdl_energies[g_start:g_end],
+            epdl_s=epdl_sigmas[g_start:g_end],
+            edge_energy=desig_to_edge_energy.get(d_int),
+        )
+        epdl_curves_by_desig[d_int] = curve
+        sigma_total_epdl += curve
+
+    if not np.all(sigma_total_epdl > 0.0):
+        raise ValueError(
+            f"Нулевое полное сечение EPDL на сетке энергий элемента '{symbol}' (Z={atomic_z})."
+        )
+
+    subshell_fraction = np.zeros((energy_arr.size, num_shells), dtype=Float)
+    for shell_idx in range(num_shells):
+        d_val = int(subshell_designator[shell_idx])
+        if d_val not in epdl_curves_by_desig:
+            lbl_str = str(edge_label_arr[shell_idx])
+            raise ValueError(
+                f"Подоболочка '{lbl_str}' (дизайгнатор={d_val}) элемента '{symbol}' (Z={atomic_z}) "
+                f"отсутствует в таблице EPDL."
+            )
+        subshell_fraction[:, shell_idx] = epdl_curves_by_desig[d_val] / sigma_total_epdl
+
+    if num_shells > 0:
+        row_sums = np.sum(subshell_fraction, axis=1)
+        if np.any(row_sums > 1.0 + 1e-12):
+            raise ValueError(
+                f"Сумма долей подоболочек EPDL для элемента '{symbol}' (Z={atomic_z}) превышает 1.0: "
+                f"max={float(np.max(row_sums))}."
+            )
+        overshoot_mask = row_sums > 1.0
+        if np.any(overshoot_mask):
+            subshell_fraction[overshoot_mask] /= row_sums[overshoot_mask, np.newaxis]
+
     fluorescence_yield = np.zeros(num_shells, dtype=Float)
     decay_constant = np.zeros(num_shells, dtype=Float)
 
@@ -297,27 +479,14 @@ def _build_element_relaxation_data(
 
     for shell_idx in range(num_shells):
         lbl_str = str(edge_label_arr[shell_idx])
-        if lbl_str not in EADL_LABEL_TO_DESIGNATOR:
-            raise ValueError(
-                f"Неизвестная метка края поглощения '{lbl_str}' у элемента '{symbol}' (Z={atomic_z})."
-            )
-        desig_val = EADL_LABEL_TO_DESIGNATOR[lbl_str]
+        desig_val = int(subshell_designator[shell_idx])
         if desig_val not in desig_to_eadl_idx:
             raise ValueError(
                 f"Подоболочка '{lbl_str}' (дизайгнатор={desig_val}) элемента '{symbol}' (Z={atomic_z}) "
                 f"отсутствует в таблице EADL."
             )
 
-        subshell_designator[shell_idx] = np.int32(desig_val)
         bind_e = float(edge_energy_arr[shell_idx])
-
-        left_pos = int(np.searchsorted(energy_arr, bind_e, side="left"))
-        right_pos = int(np.searchsorted(energy_arr, bind_e, side="right"))
-        jump_val = float(pe_arr[right_pos - 1]) / float(pe_arr[left_pos])
-        jump_ratio[shell_idx] = Float(jump_val)
-        jump_cumulative_weight[shell_idx + 1] = Float(
-            float(jump_cumulative_weight[shell_idx]) * jump_val
-        )
 
         eadl_idx = desig_to_eadl_idx[desig_val]
         total_width = float(eadl_rad_width[eadl_idx]) + float(eadl_nonrad_width[eadl_idx])
@@ -383,8 +552,7 @@ def _build_element_relaxation_data(
         subshell_label=np.asarray(edge_label_arr, dtype=np.str_),
         subshell_designator=subshell_designator,
         binding_energy=np.asarray(edge_energy_arr, dtype=Float),
-        jump_ratio=jump_ratio,
-        jump_cumulative_weight=jump_cumulative_weight,
+        subshell_fraction=subshell_fraction,
         fluorescence_yield=fluorescence_yield,
         decay_constant=decay_constant,
         rad_offsets=rad_offsets,
@@ -403,16 +571,19 @@ def generate_nist_xcom_elements_hdf5(
     output_path: Path = DEFAULT_OUTPUT_PATH,
     reference_path: Path = DEFAULT_REFERENCE_PATH,
     eadl_reference_path: Path = DEFAULT_EADL_REFERENCE_PATH,
+    epdl_reference_path: Path = DEFAULT_EPDL_REFERENCE_PATH,
 ) -> Path:
     """
-    Формирует файл `NIST XCOM Elements MAC.h5` по эталонным архивам NIST XCOM v3.1 и EADL (EPICS2017).
-    Все величины записываются в канонических единицах `hepunits` (`MeV` для энергии, `cm2 / g` для MAC,
-    `1 / ns` для постоянных распада вакансий).
+    Формирует файл `NIST XCOM Elements MAC.h5` по эталонным архивам NIST XCOM v3.1,
+    EADL и EPDL (EPICS2017). Все величины записываются в канонических единицах
+    `hepunits` (`MeV` для энергии, `cm2 / g` для MAC, `1 / ns` для постоянных распада вакансий).
     """
     if not reference_path.is_file():
         raise FileNotFoundError(f"Эталонный архив NIST XCOM не найден: '{reference_path}'.")
     if not eadl_reference_path.is_file():
         raise FileNotFoundError(f"Эталонный архив EADL не найден: '{eadl_reference_path}'.")
+    if not epdl_reference_path.is_file():
+        raise FileNotFoundError(f"Эталонный архив EPDL не найден: '{epdl_reference_path}'.")
 
     energy_scale = float(units.MeV)
     mac_scale = float(units.cm2 / units.g)
@@ -423,6 +594,7 @@ def generate_nist_xcom_elements_hdf5(
     with (
         np.load(reference_path, allow_pickle=False) as reference_archive,
         np.load(eadl_reference_path, allow_pickle=False) as eadl_archive,
+        np.load(epdl_reference_path, allow_pickle=False) as epdl_archive,
     ):
         with h5py.File(output_path, "w") as h5_file:
             h5_file.attrs["schema_version"] = SCHEMA_VERSION
@@ -476,10 +648,10 @@ def generate_nist_xcom_elements_hdf5(
                     atomic_z=atomic_z,
                     symbol=symbol,
                     energy_arr=energy_arr,
-                    pe_arr=processes_map["Photoelectric absorption"],
                     edge_energy_arr=edge_energy_arr,
                     edge_label_arr=edge_label_arr,
                     eadl_archive=eadl_archive,
+                    epdl_archive=epdl_archive,
                 )
 
                 rel_group = element_group.create_group("Relaxation")
@@ -499,13 +671,8 @@ def generate_nist_xcom_elements_hdf5(
                     dtype=Float,
                 )
                 rel_group.create_dataset(
-                    "jump_ratio",
-                    data=relaxation_data.jump_ratio,
-                    dtype=Float,
-                )
-                rel_group.create_dataset(
-                    "jump_cumulative_weight",
-                    data=relaxation_data.jump_cumulative_weight,
+                    "subshell_fraction",
+                    data=relaxation_data.subshell_fraction,
                     dtype=Float,
                 )
                 rel_group.create_dataset(
@@ -735,12 +902,34 @@ def fetch_and_save_eadl_reference(
     return eadl_reference_path
 
 
+def fetch_and_save_epdl_reference(
+    epdl_reference_path: Path = DEFAULT_EPDL_REFERENCE_PATH,
+    timeout: float = 120.0,
+) -> Path:
+    """
+    Скачивает оцененную библиотеку фотонных сечений EPDL (EPICS2017 / ENDF/B-VIII.0, Z=1..100)
+    и сохраняет сжатый эталонный архив `epdl_epics2017_reference.npz`.
+    """
+    if timeout <= 0.0:
+        raise ValueError(f"Таймаут запроса должен быть строго положительным, получено: {timeout}.")
+
+    with _create_nist_retry_session() as session:
+        response = session.get(EPDL_EPICS2017_URL, timeout=timeout)
+        response.raise_for_status()
+        epdl_text = response.text
+
+    archive_dict = parse_epdl_epics2017_text(epdl_text)
+    epdl_reference_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(epdl_reference_path, **archive_dict)
+    return epdl_reference_path
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Точка входа командной строки для перегенерации `tables/NIST XCOM Elements MAC.h5`."""
     parser = argparse.ArgumentParser(
         description=(
-            "Генерация HDF5-таблицы NIST XCOM Elements MAC.h5 с парами узлов краев поглощения "
-            "и параметрами атомной релаксации ENDF/B-VIII.0 EADL."
+            "Генерация HDF5-таблицы NIST XCOM Elements MAC.h5 с парами узлов краев поглощения, "
+            "парциальными сечениями EPDL и параметрами атомной релаксации ENDF/B-VIII.0 EADL."
         )
     )
     parser.add_argument(
@@ -762,6 +951,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Путь к эталонному офлайн-архиву атомной релаксации EADL EPICS2017 (.npz).",
     )
     parser.add_argument(
+        "--epdl-reference",
+        type=Path,
+        default=DEFAULT_EPDL_REFERENCE_PATH,
+        help="Путь к эталонному офлайн-архиву фотонных сечений EPDL EPICS2017 (.npz).",
+    )
+    parser.add_argument(
         "--fetch-nist",
         action="store_true",
         help="Скачать таблицы для Z=1..92 напрямую с официального сервера physics.nist.gov и обновить эталон .npz.",
@@ -770,6 +965,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--fetch-eadl",
         action="store_true",
         help="Скачать библиотеку атомной релаксации EADL EPICS2017 (Z=1..100) и обновить эталон .npz.",
+    )
+    parser.add_argument(
+        "--fetch-epdl",
+        action="store_true",
+        help="Скачать библиотеку фотонных сечений EPDL EPICS2017 (Z=1..100) и обновить эталон .npz.",
     )
     args = parser.parse_args(argv)
     if args.fetch_nist:
@@ -780,10 +980,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         updated_eadl = fetch_and_save_eadl_reference(eadl_reference_path=args.eadl_reference)
         print(f"Успешно обновлен эталонный архив EADL EPICS2017: {updated_eadl}")
 
+    if args.fetch_epdl:
+        updated_epdl = fetch_and_save_epdl_reference(epdl_reference_path=args.epdl_reference)
+        print(f"Успешно обновлен эталонный архив EPDL EPICS2017: {updated_epdl}")
+
     generated_path = generate_nist_xcom_elements_hdf5(
         output_path=args.output,
         reference_path=args.reference,
         eadl_reference_path=args.eadl_reference,
+        epdl_reference_path=args.epdl_reference,
     )
     print(f"Успешно сгенерирован файл: {generated_path}")
     return 0

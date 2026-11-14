@@ -8,14 +8,14 @@ import logging
 import math
 from queue import Full, Queue
 import threading
-from typing import AbstractSet, Any, Callable, ClassVar, FrozenSet, List, Mapping, Optional, Tuple, Union
+from typing import AbstractSet, Any, ClassVar, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 import hepunits as units
 import numpy as np
 from numpy.typing import NDArray
 
 from core.geometry.geometry_compiler import GeometryCompiler
-from core.other.typing_definitions import Float, Index
+from core.other.typing_definitions import Float, ID, Index
 from core.particles.particles import ParticleBank
 from core.physics.interaction_buffers import (
     TELEMETRY_ORDER,
@@ -33,11 +33,7 @@ from core.source.source_buffer import SourceBuffer
 from core.source.source_compiler import SourceCompiler
 from core.source.sources import ParticleSource, Source
 from core.transport.propagator import ParticlePropagator
-from core.transport.transport_kernels import (
-    _push_to_dead_particles_kernel,
-    _push_to_escaped_particles_kernel,
-    _push_uncollided_to_initial_state_kernel,
-)
+from core.transport.transport_kernels import finalize_step_kernel
 
 _logger = logging.getLogger(__name__)
 
@@ -95,7 +91,6 @@ class SimulationManager(threading.Thread):
     seed: Optional[int]
     rng: np.random.Generator
     rng_ctx: RNGContext
-    invalidators: List[Callable[[NDArray[Index]], NDArray[np.bool_]]]
     _stop_by_time: bool
     _run_event: threading.Event
     _state: SimulationState
@@ -131,7 +126,21 @@ class SimulationManager(threading.Thread):
         self.propagator = ParticlePropagator() if propagator is None else propagator
 
         self.geometry_buffer = GeometryCompiler().compile_scene(scene)
-        self.physics_buffer = PhysicsCompiler().compile_scene(scene, self.propagator.processes)
+        self.min_energy = Float(min_energy)
+        self.enable_atomic_relaxation = bool(enable_atomic_relaxation)
+        self.photon_production_cut = Float(photon_production_cut)
+        self.electron_production_cut = Float(electron_production_cut)
+        if math.isnan(float(self.electron_production_cut)) or float(self.electron_production_cut) < math.inf:
+            raise ValueError(
+                f"Конечный порог генерации вторичных электронов (electron_production_cut={electron_production_cut}) "
+                f"временно запрещен: транспорт заряженных частиц не реализован (допустимо только inf)."
+            )
+        self.physics_buffer = PhysicsCompiler().compile_scene(
+            scene,
+            self.propagator.processes,
+            enable_atomic_relaxation=self.enable_atomic_relaxation,
+            photon_production_cut=self.photon_production_cut,
+        )
         self.start_time = Float(start_time)
         if stop_time is None:
             self.stop_time = Float(np.inf)
@@ -152,10 +161,6 @@ class SimulationManager(threading.Thread):
             if buffer_capacity is None
             else max(int(buffer_capacity), self.batch_capacity)
         )
-        self.min_energy = Float(min_energy)
-        self.enable_atomic_relaxation = bool(enable_atomic_relaxation)
-        self.photon_production_cut = Float(photon_production_cut)
-        self.electron_production_cut = Float(electron_production_cut)
         self.queue = Queue(maxsize=64) if queue is None else queue
         self.consumed_chunk_types = (
             DEFAULT_CONSUMED_CHUNK_TYPES
@@ -183,12 +188,8 @@ class SimulationManager(threading.Thread):
         )
         self.secondary_source = SecondarySource(
             activation_buffer=SecondaryActivationBuffer.allocate(
-                capacity=2 * self.batch_capacity,
-                enable_atomic_relaxation=self.enable_atomic_relaxation,
-                photon_production_cut=self.photon_production_cut,
-                electron_production_cut=self.electron_production_cut,
+                capacity=max(64, 4 * self.batch_capacity),
             ),
-            relaxation_bank=self.physics_buffer.relaxation_bank,
             stop_time=self.stop_time,
         )
         self.sources = (self.secondary_source, self.primary_source)
@@ -203,7 +204,6 @@ class SimulationManager(threading.Thread):
 
         self.propagator.rng = self.rng
         self.rng_ctx = RNGContext.from_numpy_rng(self.rng)
-        self.invalidators = [self._invalidate_by_energy, self._invalidate_by_volume]
 
         self._state = SimulationState.IDLE
         self._run_event = threading.Event()
@@ -212,65 +212,13 @@ class SimulationManager(threading.Thread):
             self.restore_checkpoint(resume_state)
 
     def restore_checkpoint(self, resume_state: Mapping[str, Any]) -> None:
-        """Восстанавливает состояние ГСЧ, счетчиков частиц, потока эмиссии и вторичных активаций из чекпоинта."""
+        """Восстанавливает состояние ГСЧ, счетчиков частиц и потока эмиссии из чекпоинта."""
         self.initial_particle_id = int(resume_state.get("next_particle_id", resume_state.get("initial_particle_id", 0)))
         self.bank.count_array[0] = Index(self.initial_particle_id)
         self.primary_source.restore_state(resume_state)
         if resume_state.get("rng_state") is not None:
             self.rng.bit_generator.state = resume_state["rng_state"]
             self.rng_ctx = RNGContext.from_numpy_rng(self.rng)
-        if "secondary_activations" in resume_state:
-            self.secondary_source.restore_state(resume_state.get("secondary_activations"))
-
-    @property
-    def t_ref(self) -> Float:
-        """Опорное время для мажоранты интенсивности первичного пуассоновского потока."""
-        return self.primary_source.t_ref
-
-    @t_ref.setter
-    def t_ref(self, value: Float) -> None:
-        self.primary_source.t_ref = Float(value)
-
-    @property
-    def t_last(self) -> Float:
-        """Текущее время последнего принятого/проверенного кандидата первичного потока."""
-        return self.primary_source.t_last
-
-    @t_last.setter
-    def t_last(self, value: Float) -> None:
-        self.primary_source.t_last = Float(value)
-
-    @property
-    def pending_arrival_time(self) -> Float:
-        """Отложенный кандидат времени вылета первичной частицы на границе батча или stop_time."""
-        return self.primary_source.pending_arrival_time
-
-    @pending_arrival_time.setter
-    def pending_arrival_time(self, value: Float) -> None:
-        self.primary_source.pending_arrival_time = Float(value)
-
-    @property
-    def emitted_primaries(self) -> int:
-        """Количество сгенерированных первичных частиц."""
-        return self.primary_source.emitted_particles
-
-    @emitted_primaries.setter
-    def emitted_primaries(self, value: int) -> None:
-        self.primary_source.emitted_particles = int(value)
-
-    @property
-    def global_timer(self) -> Float:
-        """Текущее глобальное время симуляции."""
-        return self.primary_source.t_last
-
-    @global_timer.setter
-    def global_timer(self, value: Float) -> None:
-        self.primary_source.t_last = Float(value)
-
-    @property
-    def activation_buffer(self) -> SecondaryActivationBuffer:
-        """Текущий предвыделенный буфер наведенных вторичных активаций."""
-        return self.secondary_source.activation_buffer
 
     @property
     def state(self) -> SimulationState:
@@ -334,6 +282,34 @@ class SimulationManager(threading.Thread):
         """Отправляет пакет телеметрии в выходную очередь симуляции."""
         self._put_to_queue(data)
 
+    def _collect_pending_parent_ids(self) -> NDArray[ID]:
+        """
+        Собирает уникальные идентификаторы родителей для вторичных частиц,
+        которые ещё не записали свой INITIAL_STATES (ожидают в activation_buffer
+        или инжектированы в ParticleBank без первого шага).
+        """
+        chunks: List[NDArray[ID]] = []
+
+        act_buffer = self.secondary_source.activation_buffer
+        act_count = act_buffer.cursor_value
+        if act_count > 0:
+            act_parents = act_buffer.parent_ID[:act_count]
+            valid_act = act_parents[act_parents >= 0]
+            if valid_act.size > 0:
+                chunks.append(valid_act)
+
+        bank_state = self.bank.state
+        bank_init = self.bank.initial_state
+        bank_pending_mask = bank_state.is_active & bank_state.is_uncollided & (bank_init.parent_ID >= 0)
+        if np.any(bank_pending_mask):
+            chunks.append(bank_init.parent_ID[bank_pending_mask])
+
+        if not chunks:
+            return np.empty(0, dtype=ID)
+
+        merged = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+        return np.unique(merged).astype(ID, copy=False)
+
     def _flush_channel(self, chunk_type: ChunkType) -> None:
         """Сбрасывает буфер одного канала телеметрии в очередь, если в нём есть записи."""
         buffer = self.data_buffer.channel(chunk_type)
@@ -341,7 +317,10 @@ class SimulationManager(threading.Thread):
         if count == 0:
             return
         _logger.debug("%s flushing %d %s", self.name, count, chunk_type.value)
-        self.send_data({"type": chunk_type, "data": buffer.flush()})
+        payload: Dict[str, Any] = {"type": chunk_type, "data": buffer.flush()}
+        if chunk_type is ChunkType.DEAD_PARTICLES:
+            payload["pending_parent_ids"] = self._collect_pending_parent_ids()
+        self.send_data(payload)
 
     def _flush_through(self, last: ChunkType) -> None:
         """Каскадно сбрасывает все каналы с рангом <= ранга last в причинно-следственном порядке."""
@@ -366,7 +345,7 @@ class SimulationManager(threading.Thread):
                 return
 
     def _check_no_overflow(self) -> None:
-        """Постусловие шага: проверяет, что ни один канал телеметрии не был переполнен."""
+        """Постусловие шага: проверяет, что ни один канал телеметрии или вторичный буфер не переполнен."""
         for chunk_type in TELEMETRY_ORDER:
             buffer = self.data_buffer.channel(chunk_type)
             if buffer.cursor_value > buffer.capacity:
@@ -374,26 +353,12 @@ class SimulationManager(threading.Thread):
                     f"Переполнение канала {chunk_type.value}: "
                     f"{buffer.cursor_value} > {buffer.capacity}"
                 )
-
-    def _invalidate_by_energy(self, active_indices: NDArray[Index]) -> NDArray[np.bool_]:
-        return self.bank.state.energy[active_indices] < self.min_energy
-
-    def _invalidate_by_volume(self, active_indices: NDArray[Index]) -> NDArray[np.bool_]:
-        navigation_state = self.bank.navigation_state
-        return (navigation_state.current_volume[active_indices] < 0) & (
-            navigation_state.boundary_distance[active_indices] > 0.0
-        )
-
-    def _apply_invalidators(self, active_indices: NDArray[Index]) -> NDArray[Index]:
-        dead_mask = np.zeros(len(active_indices), dtype=np.bool_)
-        for invalidator in self.invalidators:
-            dead_mask |= invalidator(active_indices)
-
-        if np.any(dead_mask):
-            dead_indices = active_indices[dead_mask]
-            self.bank.state.is_active[dead_indices] = False
-            return dead_indices
-        return np.array([], dtype=Index)
+        act_buffer = self.secondary_source.activation_buffer
+        if act_buffer.cursor_value > act_buffer.capacity:
+            raise RuntimeError(
+                f"Переполнение буфера вторичных частиц: "
+                f"{act_buffer.cursor_value} > {act_buffer.capacity}"
+            )
 
     def _replenish_bank(self) -> None:
         """
@@ -410,7 +375,7 @@ class SimulationManager(threading.Thread):
                 )
 
     def next_step(self) -> None:
-        """Выполняет один шаг пополнения банка частиц, переноса и сброса буферов."""
+        """Выполняет один шаг пополнения банка частиц, переноса и финализации трекинга."""
         self._replenish_bank()
 
         active_indices = self.bank.active_indices
@@ -425,30 +390,20 @@ class SimulationManager(threading.Thread):
             self.physics_buffer,
             self.rng_ctx,
             active_indices=active_indices,
-            activation_buffer=self.activation_buffer,
+            activation_buffer=self.secondary_source.activation_buffer,
         )
 
-        dead_indices = self._apply_invalidators(active_indices)
-        if dead_indices.size > 0:
-            self._record_finished_histories(dead_indices)
+        finalize_step_kernel(
+            self.bank,
+            active_indices,
+            self.min_energy,
+            self.data_buffer.initial_states,
+            self.data_buffer.escaped_particles,
+            self.data_buffer.dead_particles,
+        )
 
         self._check_no_overflow()
         self.step_count += 1
-
-    def _record_finished_histories(self, dead_indices: NDArray[Index]) -> None:
-        """Регистрирует завершившие историю частицы во всех включённых каналах."""
-        bank = self.bank
-        buffers = self.data_buffer
-        _push_uncollided_to_initial_state_kernel(
-            bank.initial_state, bank.state, dead_indices, buffers.initial_states
-        )
-        if buffers.escaped_particles.is_enabled:
-            escaped_indices = dead_indices[bank.navigation_state.current_volume[dead_indices] < 0]
-            if escaped_indices.size > 0:
-                _push_to_escaped_particles_kernel(
-                    bank.initial_state, bank.state, escaped_indices, buffers.escaped_particles
-                )
-        _push_to_dead_particles_kernel(bank.initial_state, dead_indices, buffers.dead_particles)
 
     def run(self) -> None:
         """Запуск цикла симуляции в рабочем потоке."""
@@ -460,7 +415,7 @@ class SimulationManager(threading.Thread):
         _logger.info(
             "%s started from %s to %s",
             self.name,
-            timedelta(seconds=float(self.global_timer / units.second)),
+            timedelta(seconds=float(self.primary_source.t_last / units.second)),
             stop_label,
         )
         start_timepoint = datetime.now()
@@ -477,7 +432,7 @@ class SimulationManager(threading.Thread):
                 _logger.debug(
                     "Global timer of %s at %s",
                     self.name,
-                    timedelta(seconds=float(self.global_timer / units.second)),
+                    timedelta(seconds=float(self.primary_source.t_last / units.second)),
                 )
 
         # Финальный сброс телеметрии
@@ -489,7 +444,7 @@ class SimulationManager(threading.Thread):
         _logger.info(
             "%s finished at %s",
             self.name,
-            timedelta(seconds=float(self.global_timer / units.second)),
+            timedelta(seconds=float(self.primary_source.t_last / units.second)),
         )
         _logger.info("The simulation of %s took %s", self.name, stop_timepoint - start_timepoint)
 

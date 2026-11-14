@@ -154,10 +154,9 @@ class TestHexPrismKernel(unittest.TestCase):
         self.assertEqual(time_max, np.inf)
 
     def test_ray_in_lead_septa_towards_cell_boundary(self) -> None:
-        """Луч находится в свинцовой септе и летит вправо к границе ячейки периодичности."""
-        # Период x_period = 1.7 мм, cell_half_width = 0.85 мм.
-        # Точка в x = 0.80 мм, летит вправо (1, 0, 0).
-        # До границы ячейки расстояние = 0.85 - 0.80 = 0.05 мм.
+        """Луч в свинцовой септе пропускает границу Вороного и доходит до стенки соседнего канала."""
+        # Период x_period = 1.7 мм, граница ячейки при x = 0.85 мм, стенка канала следующей ячейки (1.7, 0) при x = 0.95 мм.
+        # Точка в x = 0.80 мм, летит вправо (1, 0, 0). Расстояние до стенки соседнего канала = 0.95 - 0.80 = 0.15 мм.
         local_position_x = 0.80 * units.mm
         local_position_y = 0.0
         local_position_z = 0.0
@@ -171,8 +170,31 @@ class TestHexPrismKernel(unittest.TestCase):
             self.shape_data
         )
 
-        # До границы ячейки Вороного: time_min == 0.05 мм, time_max == inf
-        self.assertAlmostEqual(time_min, 0.05 * units.mm)
+        self.assertAlmostEqual(time_min, 0.15 * units.mm)
+        self.assertEqual(time_max, np.inf)
+
+    def test_ray_in_lead_septa_multi_cell_z_exit(self) -> None:
+        """Луч в свинцовой септе, пересекающий две границы Вороного без попадания в каналы, доходит до торца Z."""
+        local_dir_x = Float(0.12)
+        local_dir_y = Float(0.25)
+        local_dir_z = Float(np.sqrt(1.0 - 0.12 * 0.12 - 0.25 * 0.25))
+        local_pos_x = Float(0.825 * units.mm)
+        local_pos_y = Float(0.42 * units.mm)
+        local_pos_z = Float(19.62 * units.mm)
+
+        time_min, time_max = _hex_prism_intersect(
+            local_pos_x,
+            local_pos_y,
+            local_pos_z,
+            local_dir_x,
+            local_dir_y,
+            local_dir_z,
+            self.shape_data,
+        )
+
+        # Выход на торце z = +20 мм после пропуска двух границ Вороного: (20.0 - 19.62) / dir_z
+        expected_distance = (20.0 * units.mm - local_pos_z) / local_dir_z
+        self.assertAlmostEqual(float(time_min), float(expected_distance), places=6)
         self.assertEqual(time_max, np.inf)
 
     def test_ray_outside_z_moving_away(self) -> None:
@@ -492,10 +514,12 @@ class TestDirectParallelCollimator(unittest.TestCase):
             dir_z,
             shape_data,
         )
-        # Внутри септы от x=0.80 до границы ячейки Вороного x=0.85 при dir_x=0.6 путь равен 0.05 / 0.6
-        expected_internal_step = (0.85 - 0.80) / 0.6
+        # После пропуска пустой границы Вороного луч входит в канал следующей ячейки (1.7, 0)
+        # при x = 0.95 мм и выходит из него при x = 2.45 мм
+        expected_internal_step = (0.95 - 0.80) / 0.6
+        expected_internal_exit = (2.45 - 0.80) / 0.6
         self.assertAlmostEqual(float(t_hex_min), time_offset + expected_internal_step, places=6)
-        self.assertEqual(t_hex_max, np.inf)
+        self.assertAlmostEqual(float(t_hex_max), time_offset + expected_internal_exit, places=6)
 
         # Трассировка _trace_single_ray снаружи коллиматора должна вернуть расстояние до входа в родительский lead_body (time_offset)
         closest_dist, detected_vol = _trace_single_ray(

@@ -23,12 +23,12 @@
     "nist_xcom_mac_anchor": "A",
     "edge_jump_mcmaster_anchor": "A",
     "o1_log_binning_vs_searchsorted": "C",
-    "edge_right_continuity_and_relaxation_db": "C",
+    "edge_right_continuity_and_epdl_threshold": "C",
     "bragg_additivity_nodal_and_internodal": "B",
     "target_z_sampling_multinomial": "B"
   },
   "model_limitations": [
-    "Процесс рождения электрон-позитронных пар (PairProduction, порог 1.022 МэВ) представлен классом-заглушкой и не включен в сумму макроскопических сечений MaterialBank; при E > 1.022 МэВ полный коэффициент ослабления учитывает только фотоэффект, комптоновское и когерентное рассеяние.",
+    "Процесс рождения электрон-позитронных пар (порог 1.022 МэВ) отложен до реализации транспорта заряженных частиц и не включён в сумму макроскопических сечений MaterialBank; при E > 1.022 МэВ полный коэффициент ослабления учитывает только фотоэффект, комптоновское и когерентное рассеяние.",
     "В многоэлементных средах парциальные доли выбора мишени ElementCSR линейно интерполируются по ln(E) между узлами объединенной сетки, что дает методическое расхождение <= 3.1e-4 относительно точной кусочно-степенной (log-log) интерполяции парциальных сечений Брэгга."
   ],
   "nist_xcom_metrics": [
@@ -398,8 +398,8 @@
       "reference_jump_ratio": 6.04,
       "delta_vs_node_jump_rel_error": 1.64009252972576e-05,
       "jump_ratio_rel_error": 9.121923631313904e-06,
-      "relaxation_db_jump_ratio": 6.039944903581267,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 6.0399954730368455,
+      "epdl_vs_xcom_jump_rel_error": 8.37250279362499e-06,
       "passed": true
     },
     {
@@ -417,8 +417,8 @@
       "reference_jump_ratio": 1.154,
       "delta_vs_node_jump_rel_error": 9.764187329707503e-05,
       "jump_ratio_rel_error": 9.830622023507615e-05,
-      "relaxation_db_jump_ratio": 1.1538865546218486,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 1.1523086992214833,
+      "epdl_vs_xcom_jump_rel_error": 0.0013674268012269742,
       "passed": true
     },
     {
@@ -436,8 +436,8 @@
       "reference_jump_ratio": 1.349,
       "delta_vs_node_jump_rel_error": 8.241849074317786e-05,
       "jump_ratio_rel_error": 0.0003221971799475298,
-      "relaxation_db_jump_ratio": 1.3485653560042508,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 1.3678969284356537,
+      "epdl_vs_xcom_jump_rel_error": 0.014334916988140394,
       "passed": true
     },
     {
@@ -455,8 +455,8 @@
       "reference_jump_ratio": 2.953,
       "delta_vs_node_jump_rel_error": 0.00010191079213976686,
       "jump_ratio_rel_error": 4.4413815657475084e-05,
-      "relaxation_db_jump_ratio": 2.9531311539976364,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 3.04414981886416,
+      "epdl_vs_xcom_jump_rel_error": 0.030821070965071168,
       "passed": true
     },
     {
@@ -474,8 +474,8 @@
       "reference_jump_ratio": 5.1,
       "delta_vs_node_jump_rel_error": 7.817185018349367e-06,
       "jump_ratio_rel_error": 0.00016663889351744304,
-      "relaxation_db_jump_ratio": 5.09915014164306,
-      "relaxation_db_consistency_rel_error": 1.7418165675230232e-16,
+      "epdl_implied_jump_ratio": 5.086958735565177,
+      "epdl_vs_xcom_jump_rel_error": 0.0023908701919405496,
       "passed": true
     },
     {
@@ -493,8 +493,8 @@
       "reference_jump_ratio": 1.156,
       "delta_vs_node_jump_rel_error": 4.109621645903732e-05,
       "jump_ratio_rel_error": 0.00015697194297161044,
-      "relaxation_db_jump_ratio": 1.155818540433925,
-      "relaxation_db_consistency_rel_error": 1.9211026398803906e-16,
+      "epdl_implied_jump_ratio": 1.156842667981218,
+      "epdl_vs_xcom_jump_rel_error": 0.0008860625707810702,
       "passed": true
     },
     {
@@ -512,8 +512,8 @@
       "reference_jump_ratio": 1.378,
       "delta_vs_node_jump_rel_error": 4.358672322874768e-05,
       "jump_ratio_rel_error": 0.0003078682323962221,
-      "relaxation_db_jump_ratio": 1.3775757575757577,
-      "relaxation_db_consistency_rel_error": 1.6118504097065624e-16,
+      "epdl_implied_jump_ratio": 1.3809532776648485,
+      "epdl_vs_xcom_jump_rel_error": 0.0024517853704353566,
       "passed": true
     },
     {
@@ -531,8 +531,8 @@
       "reference_jump_ratio": 2.615,
       "delta_vs_node_jump_rel_error": 5.1664489999289555e-05,
       "jump_ratio_rel_error": 0.0002089083132630266,
-      "relaxation_db_jump_ratio": 2.6144537047608174,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 2.6267096348632855,
+      "epdl_vs_xcom_jump_rel_error": 0.004687759465830469,
       "passed": true
     },
     {
@@ -550,8 +550,8 @@
       "reference_jump_ratio": 1.043,
       "delta_vs_node_jump_rel_error": 0.00016445223685145776,
       "jump_ratio_rel_error": 1.923039941519549e-05,
-      "relaxation_db_jump_ratio": 1.0429799426934097,
-      "relaxation_db_consistency_rel_error": 2.1289441516163717e-16,
+      "epdl_implied_jump_ratio": 1.0433393890076617,
+      "epdl_vs_xcom_jump_rel_error": 0.0003446339661370057,
       "passed": true
     },
     {
@@ -569,8 +569,8 @@
       "reference_jump_ratio": 4.73,
       "delta_vs_node_jump_rel_error": 6.1113675394262e-06,
       "jump_ratio_rel_error": 0.0005042836780182112,
-      "relaxation_db_jump_ratio": 4.732385261797027,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 4.705788698833893,
+      "epdl_vs_xcom_jump_rel_error": 0.005620117866953631,
       "passed": true
     },
     {
@@ -588,8 +588,8 @@
       "reference_jump_ratio": 1.156,
       "delta_vs_node_jump_rel_error": 3.1230703055446405e-05,
       "jump_ratio_rel_error": 0.00021626297577861895,
-      "relaxation_db_jump_ratio": 1.15625,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 1.1563453897215727,
+      "epdl_vs_xcom_jump_rel_error": 8.249921865751116e-05,
       "passed": true
     },
     {
@@ -607,8 +607,8 @@
       "reference_jump_ratio": 1.39,
       "delta_vs_node_jump_rel_error": 3.286024575895683e-05,
       "jump_ratio_rel_error": 0.0003786444528587828,
-      "relaxation_db_jump_ratio": 1.3894736842105262,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 1.3954780497705144,
+      "epdl_vs_xcom_jump_rel_error": 0.004321323698476341,
       "passed": true
     },
     {
@@ -626,8 +626,8 @@
       "reference_jump_ratio": 2.507,
       "delta_vs_node_jump_rel_error": 4.0691336654596806e-05,
       "jump_ratio_rel_error": 5.246798662622509e-05,
-      "relaxation_db_jump_ratio": 2.507131537242472,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 2.518077413949062,
+      "epdl_vs_xcom_jump_rel_error": 0.004365896461351627,
       "passed": true
     },
     {
@@ -645,8 +645,8 @@
       "reference_jump_ratio": 1.043,
       "delta_vs_node_jump_rel_error": 0.00012243892209746617,
       "jump_ratio_rel_error": 1.030938463286447e-05,
-      "relaxation_db_jump_ratio": 1.043010752688172,
-      "relaxation_db_consistency_rel_error": 0.0,
+      "epdl_implied_jump_ratio": 1.0430463834257107,
+      "epdl_vs_xcom_jump_rel_error": 3.416142877416957e-05,
       "passed": true
     }
   ],
@@ -3901,19 +3901,19 @@
   "json_path": "verification\\reports\\physics\\exp01_cross_sections.json",
   "plot_path": "verification\\reports\\physics\\exp01_cross_sections.png",
   "provenance": {
-    "git_sha": "436a5ba72ce473fc6636bc9806addb5d7e2e3454",
-    "timestamp_utc": "2026-10-28T19:04:21.972812+00:00",
+    "git_sha": "303914454e3566d6cb4f5d09b2cfc3b697c85b5e",
+    "timestamp_utc": "2026-11-14T14:01:06.830307+00:00",
     "quick_mode": false,
     "python_version": "3.14.3",
     "numpy_version": "2.5.3",
     "numba_version": "0.67.0",
     "data_hashes_sha256": {
       "tables/NIST Materials.h5": "1ac4ec9a9e861177b7733f0c6f46420efe2040b1fcec0720effa1a6432538f98",
-      "tables/NIST XCOM Elements MAC.h5": "400770cdb99e004db0dfc76c2dd9cbf9d3015fe0f424a4bee467c942110a834e",
+      "tables/NIST XCOM Elements MAC.h5": "b8089b7f20fe3fd55458e3ad0a2c224e395d0d497e43e890c2906f18620ae768",
       "core/physics/scat_func_fit_param_array.py": "b9de5d438f0be8a2b3e496f774a84320baf414dc4dc65bc151fb204d83e96047",
       "core/physics/g4coherent_arrays.py": "bef7f2440f9d30bb4eeaff73ffd953019979513f062ee5e8c82944b5b5ab78c0",
       "core/materials/atomic_properties.py": "22f4061cfac56ae0f93b7b242111a957aa38ef326571bcf15b3cd4d09c972600"
     },
-    "elapsed_seconds": 3.6643
+    "elapsed_seconds": 4.4295
   }
 }

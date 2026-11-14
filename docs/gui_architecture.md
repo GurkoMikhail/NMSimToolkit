@@ -120,8 +120,9 @@ flowchart LR
 * Первичным кинематическим параметром протокола ОФЭКТ является **`steps`** (число дискретных угловых шагов поворота штатива гантри).
 * Общее число получаемых двумерных проекций ($N_{\text{projections}}$) является **строго вычисляемым свойством**:
   $$N_{\text{projections}} = N_{\text{steps}} \times M_{\text{gamma\_cameras}}$$
-* Угловой шаг сканирования:
+* Угловой шаг сканирования (в `ProcedureViewModel` углы хранятся в градусах для UI и конвертируются в канонические радианы `hepunits.rad` на границе с `core/geometry/spect_kinematics.py` и `StepAndShootProtocolConfig`):
   $$\Delta\theta = \frac{\theta_{\text{end}} - \theta_{\text{start}}}{N_{\text{steps}}}$$
+* Аналогично, оценка расхода памяти сетки дозы в [`DoseGridNode.memory_footprint`](../core/scene/dose_grid_node.py) и [`DoseGridViewModel.memory_footprint`](../gui/viewmodels/nodes/dose_grid_vm.py) передается строго в байтах (`int`) без суффиксов единиц измерения, а перевод в мегабайты выполняется непосредственно в слое отображения ([`DoseGridInspectorSection`](../gui/views/inspectors/dose_grid_section.py)).
 
 ---
 

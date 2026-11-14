@@ -8,13 +8,14 @@ import time
 import tracemalloc
 
 import numpy as np
+import pytest
 import settings.database_setting as settings
 from core.geometry.geometries import Box
 from core.geometry.geometry_kernels import cast_path_kernel
 from core.geometry.volumes import Volume
 from core.geometry.voxel_volumes import WoodcockVoxelVolume
 from core.materials.materials import Material, MaterialArray
-from core.other.typing_definitions import Energy, Float, Length, Species, Time
+from core.other.typing_definitions import Float
 from core.other.vectors import Vector3DSoA
 from core.particles.particles import ParticleBank
 
@@ -83,21 +84,10 @@ def test_geometry_compiler_fuzzing() -> None:
     positions, directions = generate_rays(ray_count, seed=42)
 
     bank = ParticleBank.allocate(ray_count)
-    species = np.ones(ray_count, dtype=Species)
     pos_soa = Vector3DSoA(x=positions[:, 0], y=positions[:, 1], z=positions[:, 2])
     dir_soa = Vector3DSoA(x=directions[:, 0], y=directions[:, 1], z=directions[:, 2])
-    energy = np.ones(ray_count, dtype=Energy)
-    time_arr = np.zeros(ray_count, dtype=Time)
-    dist = np.zeros(ray_count, dtype=Length)
-
-    target_indices = bank.inject_particles(
-        species=species,
-        position=pos_soa,
-        direction=dir_soa,
-        energy=energy,
-        emission_time=time_arr,
-        distance_traveled=dist,
-    )
+    bank.state.is_active[:] = True
+    target_indices = bank.active_indices
 
     bank.navigation_state.boundary_distance[:] = 0.0
     cast_path_kernel(pos_soa, dir_soa, target_indices, buffer, bank.navigation_state)
@@ -110,7 +100,7 @@ def test_geometry_compiler_fuzzing() -> None:
 def test_woodcock_voxel_volume_centering_and_cache_invalidation() -> None:
     """
     Регрессионный тест WoodcockVoxelVolume:
-    1. Эквивалентность индексации вокселей между _compile_cfunc (SoA) и _parametric_function (OOP)
+    1. Точность индексации вокселей _compile_cfunc (SoA)
        на границах вокселей и в центре координат (0, 0, 0) благодаря формуле floor((pos + 0.5 * size) / voxel_size).
     2. Автоматический сброс кэша мажорантного материала _cached_majorant_material и функции _cfunc
        при обновлении распределения материалов и размера вокселя.
@@ -128,9 +118,13 @@ def test_woodcock_voxel_volume_centering_and_cache_invalidation() -> None:
 
     voxel_vol = WoodcockVoxelVolume(voxel_size=Float(2.0), material_distribution=mat_dist, name="TestVoxelVol")
 
-    # Проверяем мажорантный материал до модификации (Cortical Bone тяжелее Water)
-    assert voxel_vol.material == bone_mat
-    assert voxel_vol._cached_majorant_material == bone_mat
+    # Гетерогенный объем ВудКока не имеет единого материала: ambient_material is None,
+    # а обращение или присваивание material запрещено явным AttributeError
+    assert voxel_vol.ambient_material is None
+    with pytest.raises(AttributeError):
+        _ = voxel_vol.material
+    with pytest.raises(AttributeError):
+        voxel_vol.material = lead_mat
 
     cfunc_lookup = voxel_vol._compile_cfunc()
 
@@ -139,26 +133,25 @@ def test_woodcock_voxel_volume_centering_and_cache_invalidation() -> None:
         [
             [-3.99, -3.99, -3.99],  # воксель (0, 0, 0) -> Water
             [-0.01, -0.01, -0.01],  # воксель (1, 1, 1) -> Water (сразу перед центром)
-            [0.01, 0.01, 0.01],     # воксель (2, 2, 2) -> Cortical Bone (сразу за центром)
-            [1.99, 1.99, 1.99],     # воксель (2, 2, 2) -> Cortical Bone
+            [0.01, 0.01, 0.01],     # воксель (2, 2, 2) -> Sodium Iodide (сразу за центром)
+            [1.99, 1.99, 1.99],     # воксель (2, 2, 2) -> Sodium Iodide
             [2.01, 2.01, 2.01],     # воксель (3, 3, 3) -> Water
         ],
         dtype=Float,
     )
 
-    _, oop_materials = voxel_vol._parametric_function(test_points)
+    expected_ids = [water_mat.ID, water_mat.ID, bone_mat.ID, bone_mat.ID, water_mat.ID]
     for idx in range(test_points.shape[0]):
         pt_x, pt_y, pt_z = test_points[idx]
         soa_mat_id = cfunc_lookup(Float(pt_x), Float(pt_y), Float(pt_z))
-        oop_mat_id = oop_materials.ID[idx]
-        assert int(soa_mat_id) == int(oop_mat_id), (
-            f"Расхождение ID материала в точке {test_points[idx]}: SoA={soa_mat_id}, OOP={oop_mat_id}"
+        assert int(soa_mat_id) == int(expected_ids[idx]), (
+            f"Расхождение ID материала в точке {test_points[idx]}: SoA={soa_mat_id}, expected={expected_ids[idx]}"
         )
 
     assert int(cfunc_lookup(Float(-0.01), Float(-0.01), Float(-0.01))) == water_mat.ID
     assert int(cfunc_lookup(Float(0.01), Float(0.01), Float(0.01))) == bone_mat.ID
 
-    # Проверка инвалидации кэша мажорантного материала и _cfunc при замене material_distribution
+    # Проверка сброса кэша _cfunc при замене material_distribution и запрета доступа к material
     _ = voxel_vol.material_cfunc
     assert voxel_vol._cfunc is not None
     new_dist = MaterialArray((4, 4, 4))
@@ -166,10 +159,12 @@ def test_woodcock_voxel_volume_centering_and_cache_invalidation() -> None:
     new_dist[0, 0, 0] = lead_mat
     voxel_vol.material_distribution = new_dist
 
-    assert voxel_vol._cached_majorant_material is None
     assert voxel_vol._cfunc is None
-    assert voxel_vol.material == lead_mat
-    assert voxel_vol._cached_majorant_material == lead_mat
+    assert voxel_vol.ambient_material is None
+    with pytest.raises(AttributeError):
+        _ = voxel_vol.material
+    _ = voxel_vol.material_cfunc
+    assert voxel_vol._cfunc is not None
 
     # Проверка сброса кэша _cfunc при изменении voxel_size
     _ = voxel_vol.material_cfunc
@@ -186,21 +181,10 @@ def main() -> None:
     positions, directions = generate_rays(ray_count, seed=42)
 
     bank = ParticleBank.allocate(ray_count)
-    species = np.ones(ray_count, dtype=Species)
     pos_soa = Vector3DSoA(x=positions[:, 0], y=positions[:, 1], z=positions[:, 2])
     dir_soa = Vector3DSoA(x=directions[:, 0], y=directions[:, 1], z=directions[:, 2])
-    energy = np.ones(ray_count, dtype=Energy)
-    time_arr = np.zeros(ray_count, dtype=Time)
-    dist = np.zeros(ray_count, dtype=Length)
-
-    target_indices = bank.inject_particles(
-        species=species,
-        position=pos_soa,
-        direction=dir_soa,
-        energy=energy,
-        emission_time=time_arr,
-        distance_traveled=dist,
-    )
+    bank.state.is_active[:] = True
+    target_indices = bank.active_indices
 
     tracemalloc.start()
     t0_soa = time.perf_counter()

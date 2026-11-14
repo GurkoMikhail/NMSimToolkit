@@ -401,7 +401,7 @@ def build_heart_spect_workload(
         distribution=activity_distribution,
         activity=activity_val,
         voxel_size=Float(4.0 * units.mm),
-        energy=[[Float(140.511 * units.keV), 1.0]],
+        energy=Float(140.511 * units.keV),
         half_life=Float(np.inf),
         name="HeartSource",
     )
