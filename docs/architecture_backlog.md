@@ -331,7 +331,7 @@
    * Предрасчет таблиц `prob` и `alias` (метод псевдонимов Уокера–Воза) для выборки индекса вокселя за $\mathcal{O}(1)$ и прямая генерация `x, y, z` в SoA-массивы `ParticleBank`.
 3. **[РЕАЛИЗОВАНО] Векторизованные целочисленные LUT и причинно-следственная сборка историй в [`core/data/data_handlers.py`](../core/data/data_handlers.py):**
    * Замена Python-цикла со строками `dtype=object` и `np.isin` в [`SensitiveVolumeHandler`](../core/data/data_handlers.py) на предрассчитанные булеву маску `_is_target_lut` и целочисленную таблицу отображения `_volume_to_group_lut` по `volume_id`.
-   * Перевод [`HistoryAssemblerHandler`](../core/data/data_handlers.py) с глобальной конкатенации `np.intersect1d` + `np.isin` на инкрементальную сборку семейных деревьев `_FamilyTree` по `parent_ID` с удержанием ветвей при наличии ожидающих в `SecondaryActivationBuffer` потомков (`pending_parent_ids`) и сбросом полных деревьев только после завершения всех участников семьи.
+   * Перевод [`HistoryAssemblerHandler`](../core/data/data_handlers.py) с глобальной конкатенации `np.intersect1d` + `np.isin` на инкрементальную сборку семейных деревьев `_FamilyTree` по `parent_ID` с удержанием ветвей при наличии ожидающих в `SecondaryActivationBuffer` потомков (`pending_parent_ids`) и сбросом полных деревьев только после завершения всех участников семьи *(план де-питонизации и перевода на плоские таблицы Union-Find зафиксирован в Разделе 35)*.
 
 ---
 
@@ -538,3 +538,34 @@
 1. Добавить в `SimulationManager` метод `request_graceful_drain()` (флаг `_drain_requested`), при установке которого `PrimarySource.replenish_bank` прекращает эмиссию новых первичных частиц и фиксирует `t_last` на последнем принятом распаде, позволяя циклу `while has_active_particles or secondary_source.has_pending` штатно завершиться.
 2. Пробросить межпроцессное событие `drain_event` из [`Orchestrator`](../core/config/orchestrator.py) / [`run_simulation.py`](../run_simulation.py) по первому перехвату `SIGINT` во все активные воркеры пула.
 3. Верифицировать тестом побитовую/статистическую эквивалентность расчёта с мягкой остановкой и последующим досчётом `[0, t_drain] + [t_drain, T_stop]` непрерывному расчёту `[0, T_stop]`.
+
+---
+
+## 35. Векторизация и `@njit`-ускорение причинной сборки семейных историй в `HistoryAssemblerHandler` (Приоритет P1)
+
+> **Статус: запланировано (Приоритет P1 по итогам профилирования [`PROFILING_REPORT.md`](../verification/reports/profiling/PROFILING_REPORT.md), Разделы 1.1–1.3, 2, 3 и 8.3).**
+
+### Суть проблемы и текущие ограничения:
+* После внедрения причинно-следственной генеалогии вторичных каскадов (`parent_ID`) в [`HistoryAssemblerHandler`](../core/data/data_handlers.py) сборка семейных историй опирается на поштучные объекты Python [`_FamilyTree`](../core/data/data_handlers.py) (`members: set`, `alive: set`, `initial_slices: dict`, `interaction_slices: dict`) и глобальный словарь `_pid_to_tree: Dict[int, _FamilyTree]`:
+  1. На каждую рождённую частицу (включая `> 99%` частиц, никогда не попадающих в чувствительные объёмы детектора) создаётся экземпляр `_FamilyTree` с наборами `set`/`dict`, а входные массивы NumPy конвертируются через `.tolist()` и обходятся питоновскими циклами в `_register_initial_chunk`, `_register_interactions_chunk` и `_process_dead_particles`.
+  2. По данным `cProfile` и бенчмарка обработчиков ([`PROFILING_REPORT.md`](../verification/reports/profiling/PROFILING_REPORT.md), Разделы 1.3 и 2) на каждые `25,000` историй в `W2_NEMA_Tb161` выполняется `~80,300` вызовов `_get_or_create_tree` и `~186,000` вызовов `dict.get`: собственное CPU-время `HistoryAssemblerHandler` выросло с `3–4 мс` до **`69–84 мс`** (`49.7%–68.0%` сквозного однопоточного времени в Разделе 1.1 и `56.1%–64.8%` в фазе `P10: Data+HDF5` Раздела 3), а отставание потока `DataManager` (`Tail Drain Lag` в двухпоточном режиме Раздела 1.2) достигло `112–165 мс`.
+  3. В `_process_dead_particles` проверка ожидающих вторичных потомков `tree.members & pending_set` выполняет теоретико-множественное пересечение в Python для каждого завершившегося дерева.
+
+### Принятое архитектурное решение:
+* Заменить объектный граф `_FamilyTree` и словари Python на **Data-Oriented реестр непересекающихся множеств (Union-Find / таблица корней семей `root_id`) в плоских типизированных массивах NumPy с обработкой в `@njit`-ядрах**:
+  1. Поскольку `particle_ID` выдаются монотонно возрастающими (начиная с произвольного `particle_id_start` при `Stateful Resume`), все активные и удерживаемые частицы индексируются в компактном плоском окне слотов `slot = pid - base_pid` (с автоматическим расширением ёмкости и сдвигом `base_pid` по мере выбывания старых чанков):
+     * `parent_or_root[slot]: int64` — родитель/корень семьи в структуре Union-Find со сжатием путей за амортизированное $\mathcal{O}(1)$ внутри `@njit`;
+     * `alive_flag[slot]: uint8` — признак активности конкретной частицы;
+     * `alive_count[root_slot]: int32` — счётчик живых участников семьи;
+     * `has_scored[root_slot]: uint8` — булев флаг попадания хотя бы одного участника семьи в чувствительный объём (`_is_target_lut[volume_id]`).
+  2. Удержание семей с ожидающими потомками в `SecondaryActivationBuffer` (`pending_parent_ids`) выполняется за один линейный `@njit`-проход по массиву `pending_parent_ids` с маркировкой `has_pending[find_root(parent_pid)] = 1` без теоретико-множественных пересечений.
+  3. Отказ от хранения поштучных списков строк `Dict[seq_id, List[int]]` внутри каждого дерева: входные SoA-чанки `INITIAL_STATES` и `INTERACTIONS` хранятся в компактной кольцевой/блочной очереди необработанных чанков вместе с вектором `row_root_slot: int64[N]`. При сбросе готовых семей (`alive_count == 0` и `has_pending == 0`) строки завершённых зачётных семей (`ready & has_scored`) извлекаются из удерживаемых чанков единой векторной маской, а чанки, в которых не осталось незавершённых строк (`alive_count > 0` или `has_pending == 1`), целиком освобождаются из памяти со сдвигом `base_pid`.
+
+### Пошаговый план будущей реализации:
+1. Выделить изолированный модуль `@njit(cache=True)`-ядер генеалогии `core/data/handlers/history_assembler_kernels.py` (регистрация `INITIAL_STATES` с Union-Find слиянием `parent_ID` независимо от порядка строк внутри чанка, маркировка `has_scored` по `INTERACTIONS`, декремент `alive_count` по `DEAD_PARTICLES`, линейная разметка `pending_parent_ids` и классификация строк чанка на `emit / retain / drop`).
+2. Перевести [`HistoryAssemblerHandler`](../core/data/data_handlers.py) на плоский буфер состояния семей и очередь удерживаемых SoA-чанков с полным удалением класса `_FamilyTree` и питоновских циклов `.tolist()`, сохранив все существующие контракты:
+   * полную генеалогию произвольной глубины каскада ($K \to L \to M \to N$);
+   * корректную работу как при `save_initial_states=True`, так и при `save_initial_states=False` (когда связь `parent_ID` всё равно приходит в канале `INITIAL_STATES`, но сами начальные состояния не буферизуются для записи);
+   * поддержку произвольного стартового `particle_ID` при досчёте симуляции (`Stateful Resume`) и защиту от некорректных/внешних `parent_ID < base_pid`;
+   * детерминированный хронологический порядок записи `initial_states` и стабильную сортировку `interactions` по `particle_ID`.
+3. Подтвердить сохранение всех инвариантов на существующем пакете тестов `tests/data/` (добавив стресс-тест многопоколенных каскадов со сдвигом окна `base_pid` и ненулевым `particle_id_start`) и выполнить контрольный прогон [`verification/run_profiling.py`](../verification/run_profiling.py) (целевой ориентир: сокращение CPU-фазы `HistoryAssemblerHandler` на `W2_NEMA_Tb161` с `69–84 мс` обратно до `< 5–8 мс`).

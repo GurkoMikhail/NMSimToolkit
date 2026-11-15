@@ -35,7 +35,7 @@ from core.scene.gantry_node import GantryNode
 from core.scene.nodes import CompositeNode, SpatialNode
 from core.source.source_compiler import SourceCompiler
 from core.source.source_kernels import inject_poisson_sources_kernel
-from core.source.sources import Source
+from core.source.sources import DiscreteSpectrum, Source
 from core.transport.propagator import ParticlePropagator
 from core.transport.simulation_managers import SimulationManager
 from core.transport.transport_buffer import TransportBuffer
@@ -299,11 +299,15 @@ def build_nema_tb161_workload(
 
     stop_time = Float(1.0 * units.s)
     activity_val = Float(float(particles_number) * units.Bq)
+    tb161_spectrum = DiscreteSpectrum.from_energies(
+        energies=[line[0] for line in TB161_ENERGY_SPECTRUM],
+        probabilities=[line[1] for line in TB161_ENERGY_SPECTRUM],
+    )
     source_node = Source.from_voxels(
         distribution=raw_activity,
         activity=activity_val,
         voxel_size=Float(4.2 * units.mm),
-        energy=TB161_ENERGY_SPECTRUM,
+        energy=tb161_spectrum,
         half_life=Float(TB161_HALF_LIFE),
         name="Source",
     )

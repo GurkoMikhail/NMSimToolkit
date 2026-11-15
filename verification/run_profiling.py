@@ -305,7 +305,7 @@ def _format_markdown_report(
     lines.append("")
     lines.append(
         "| Сцена | Коллиматор | `inject_poisson_sources_kernel` (мс) | "
-        "`_record_finished` (мс) | Фотоэффект (мс) | Комптон (мс) | Рэлей (мс) |"
+        "`finalize_step_kernel` (мс) | Фотоэффект (мс) | Комптон (мс) | Рэлей (мс) |"
     )
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
     for s_res in step_results:
@@ -387,7 +387,7 @@ def _format_markdown_report(
     lines.append("")
     lines.append(
         "| Сцена | Коллиматор | Историй | Лучей/ист. | Примитивов/луч | "
-        "`_box_intersect` | `_hex_prism_intersect` | Шагов Вудкока/ист. | Холостых Вудкока (%) | `searchsorted`/ист. | `@cfunc`/ист. |"
+        "`_box_intersect` | `_hex_prism_intersect` | Шагов Вудкока/ист. | Холостых Вудкока (%) | Запросов LAC/ист. | `@cfunc`/ист. |"
     )
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for rep in telemetry_reports:
@@ -486,58 +486,108 @@ def _format_markdown_report(
     lines.append("")
 
     # Раздел 8: Главные выводы и приоритизированная матрица оптимизаций
+    micro_map = {m_rec.benchmark_id: m_rec for m_rec in micro_records}
+    m1a = micro_map["M1a_LogIndexSingle"]
+    m1b = micro_map["M1b_LogIndexWoodcockPair"]
+    m3 = micro_map["M3_VoxelPositionSampling"]
+    m4 = micro_map["M4_SensitiveVolumeMapping"]
+    m5 = micro_map["M5_HistoryAssemblerFiltering"]
+
+    cold_compile_sec = step_results[0].propagator_cold_compile_time if step_results else warmup_duration
+    orch_p1 = [rec.wall_time for rec in orchestrator_records if rec.pool_size == 1]
+    orch_p4_per = [rec.wall_time for rec in orchestrator_records if rec.pool_size == 4 and rec.file_mode == "per_task_file"]
+    orch_p4_sh = [rec.wall_time for rec in orchestrator_records if rec.pool_size == 4 and rec.file_mode == "shared_single_file"]
+    orch_speedups = [rec.speedup_vs_seq for rec in orchestrator_records if rec.pool_size == 4 and rec.file_mode == "per_task_file"]
+
+    w1_b120 = [rec for rec in batch_size_records if "W1_PointSource" in rec.workload_id and rec.batch_size == 120_000]
+    w2_b120 = [rec for rec in batch_size_records if "W2_NEMA" in rec.workload_id and rec.batch_size == 120_000]
+    w2_all = [rec for rec in batch_size_records if "W2_NEMA" in rec.workload_id]
+
     lines.append("---")
     lines.append("")
     lines.append("## 8. Главные аналитические выводы и приоритизированная матрица оптимизаций")
     lines.append("")
     lines.append(
-        "### 8.1. Методологическое очищение профиля и эффект внедренных оптимизаций (`Warm Steady-State`)"
+        "### 8.1. Эффект архитектурных и физических оптимизаций ядра (`Warm Steady-State`)"
     )
     lines.append("")
     lines.append(
-        "* **Холодный старт (`Cold Compile`) vs Установившийся режим (`Warm Steady-State`):** консолидация `@njit`-ядер в `processes_kernels.py` сократила время холодного прогрева `ParticlePropagator` более чем вдвое (**`3.55 с -> 1.61 с`**), а время выполнения пакета из 4 задач в `Orchestrator` (Раздел 6) уменьшилось с **`18.21–18.71 с` до `9.73–10.43 с`** при `pool_size = 1` и с **`7.30–7.55 с` до `4.47–4.89 с`** при `pool_size = 4` (**ускорение в `1.6x–1.8x` раза**)."
+        f"* **Холодный старт (`Cold Compile`) и параллельный `Orchestrator`:** компиляция замыканий `ParticlePropagator` "
+        f"(включая ядра атомной релаксации `EPDL2017`/`EADL` и `finalize_step_kernel`) составляет **`{cold_compile_sec:.2f} с`**, "
+        f"а пакет из 4 задач в `Orchestrator` (Раздел 6) ускоряется с **`{min(orch_p1):.2f}–{max(orch_p1):.2f} с`** (`pool_size = 1`) "
+        f"до **`{min(orch_p4_per):.2f}–{max(orch_p4_per):.2f} с`** (`pool_size = 4`, **`{min(orch_speedups):.2f}x–{max(orch_speedups):.2f}x`**). "
+        f"Запись всех воркеров в единый `shared_single_file` (**`{min(orch_p4_sh):.2f}–{max(orch_p4_sh):.2f} с`**) практически не уступает "
+        f"`per_task_file` благодаря пакетной агрегации чанков в `DatasetWriteBuffer`."
     )
     lines.append(
-        "* **Компактная сетка NIST XCOM с краями поглощения и $\\mathcal{O}(1)$ лог-индекс (`M1a`, `M1b`):** переход от плотной 1-кэВ сетки (`~1117` узлов) к родной сетке NIST XCOM (`54–95` узлов с дуплетами K/L/M/N-краев поглощения) и двухуровневому логарифмическому индексу `energy_bin_map` ($512$ корзин) ускорил одиночный запрос сечения в **`2.03x` раза** (`35.2 нс`), а спаренный запрос Вудкока (`1x log(E) + 2x _locate_row` с кусочно-степенной `log-log` интерполяцией и выборкой $Z$ по парциальным сечениям) — в **`2.92x` раза** (`60.3 нс` против `176.2 нс`)."
+        f"* **Компактная сетка NIST XCOM с краями поглощения, `WoodcockMajorantBank` и $\\mathcal{{O}}(1)$ лог-индекс (`M1a`, `M1b`):** "
+        f"двухуровневый логарифмический индекс `energy_bin_map` ($512$ корзин) ускоряет одиночный запрос сечения в **`{m1a.speedup_factor:.2f}x` раза** "
+        f"(`{m1a.alternative_ns_per_op:.1f} нс` против `{m1a.current_ns_per_op:.1f} нс`), а спаренный запрос Вудкока "
+        f"(`1x log(E) + 2x _locate_row`) — в **`{m1b.speedup_factor:.2f}x` раза** (`{m1b.alternative_ns_per_op:.1f} нс` против `{m1b.current_ns_per_op:.1f} нс`)."
     )
     lines.append(
-        "* **Zero-Allocation инжекция первичных частиц (`inject_poisson_sources_kernel`, `M2`, `M3`):** переход на таблицы алиасов Воза (`Vose's Alias` $\\mathcal{O}(1)$, **`19.1 нс/оп`, ускорение `7.48x`**) и прямую запись в `ParticleBank` полностью обнулил страничные прерывания ОС в установившемся режиме (**`Steady Page Faults = 0`** во всех 6 сценах `W1–W3` против прежних `762–21,839`)."
+        f"* **Zero-Allocation инжекция композиционных источников (`inject_poisson_sources_kernel`, `M2`, `M3`) и финализация шага (`finalize_step_kernel`):** "
+        f"выборка по таблицам алиасов Воза (`Vose's Alias` $\\mathcal{{O}}(1)$, **`{m3.alternative_ns_per_op:.1f} нс/оп`, ускорение `{m3.speedup_factor:.2f}x`**) "
+        f"удерживает **`Steady Page Faults = 0`** на фазах `P2 Source`, `P4 Geometry` и `P5 Woodcock` во всех 6 сценах `W1–W3` (Раздел 3.4), "
+        f"а доля фазы `P9` (`finalize_step_kernel`) сократилась до **`1.5%–4.1%`** полного времени цикла."
     )
     lines.append(
-        "* **Ускорение объемных клинических и фантомных сцен (`W2_NEMA_Tb161`, `W3_Heart_Tc99m`):** в 10-фазном профилировщике (Раздел 3) сквозная скорость на 5-тканевом фантоме миокарда `W3_Heart_Tc99m` выросла до **`196.5–197.0 тыс. ист./с` (`+9.4%..+10.8%`)**, а чистая скорость трекинга полного банка — до **`1.39–1.47 млн треков/с` (`+7.6%..+12.8%`)** в `W3` и **`1.47–1.58 млн треков/с` (`+7.9%..+12.3%`)** в `W2_NEMA_Tb161`."
+        f"* **Векторизованные и `@njit`-обработчики данных (`DataHandlers`, Раздел 2):** в `DoseMapHandler` (`H6_DoseMap`) переход на `@njit`-аккумуляцию "
+        f"свёл CPU-время хэндлера к `< 1–4 мс` (общий оверхед с записью HDF5 всего **`+2.6%..+10.6%`** на `W2_NEMA_Tb161`), "
+        f"а целочисленный LUT в `SensitiveVolumeHandler` (`M4`) даёт ускорение **`{m4.speedup_factor:.2f}x`**."
     )
     lines.append("")
     lines.append(
         "### 8.2. Двухфазная динамика банка частиц (`Full-Bank Sustained Phase` vs `Tail Depletion Phase`) на выборке 6,000,000 историй"
     )
     lines.append("")
-    lines.append(
-        "* **Инвариантность генерации источника к размеру батча в воксельных фантомах (Раздел 7):** благодаря $\\mathcal{O}(1)$ выборке по таблицам Воза и методу прореживания Льюиса–Шедлера в `inject_poisson_sources_kernel`, на малых батчах (`batch_size = 2,500`, `8,175–8,594` шагов пополнения) доля времени источника в `W2_NEMA_Tb161` сократилась с прежних **`32.5%–34.8%` до `15.5%–16.6%`**, а скорость на `batch_size = 2,500` выросла с `244.6–246.9 тыс. ист./с` до **`305.9–315.8 тыс. ист./с` (`+25.0%..+27.9%`)**. Во всем диапазоне `batch_size` от `2,500` до `500,000` доля `Full Source (%)` в `W2_NEMA_Tb161` остается постоянной (**`15.1%–16.8%`**)."
-    )
-    lines.append(
-        "* **Оптимальный диапазон `batch_size` (`60,000 – 120,000`):** максимизирует сквозную производительность как для точечного источника `W1_PointSource` (**до `1.00–1.01 млн историй/с` и `3.27–4.11 млн треков/с`** при `batch_size = 120,000`), так и для воксельного фантома `W2_NEMA_Tb161` (**`369.7 тыс. ист./с` в Parametric и `398.6 тыс. ист./с` в Direct**, до **`1.70 млн треков/с`** при `batch_size = 120,000`), удерживая долю хвостовой фазы опустошения `Tail Depletion Phase` в пределах `0.8%–1.2%`."
-    )
+    if w2_all and w1_b120 and w2_b120:
+        w2_src_min = min(rec.full_source_pct for rec in w2_all)
+        w2_src_max = max(rec.full_source_pct for rec in w2_all)
+        w1_tput_min = min(rec.histories_per_sec for rec in w1_b120) / 1e3
+        w1_tput_max = max(rec.histories_per_sec for rec in w1_b120) / 1e3
+        w1_trk_min = min(rec.full_bank_tracks_per_sec for rec in w1_b120) / 1e6
+        w1_trk_max = max(rec.full_bank_tracks_per_sec for rec in w1_b120) / 1e6
+        w2_p_tput = next(rec.histories_per_sec for rec in w2_b120 if rec.collimator_kind == "parametric") / 1e3
+        w2_d_tput = next(rec.histories_per_sec for rec in w2_b120 if rec.collimator_kind == "direct") / 1e3
+        w2_trk_max = max(rec.full_bank_tracks_per_sec for rec in w2_b120) / 1e6
+        lines.append(
+            f"* **Инвариантность генерации источника к размеру батча в воксельных фантомах (Раздел 7):** благодаря $\\mathcal{{O}}(1)$ выборке "
+            f"по таблицам Воза и кэшированию экспонент распада между каналами в `_select_thinning_channel`, во всем диапазоне `batch_size` "
+            f"от `2,500` до `500,000` доля `Full Source (%)` на 21-линейном спектре $^{{161}}\\text{{Tb}}$ в `W2_NEMA_Tb161` остается стабильной "
+            f"(**`{w2_src_min:.1f}%–{w2_src_max:.1f}%`**)."
+        )
+        lines.append(
+            f"* **Оптимальный диапазон `batch_size` (`60,000 – 120,000`):** максимизирует сквозную производительность как для точечного источника "
+            f"`W1_PointSource` (**`{w1_tput_min:.1f}–{w1_tput_max:.1f} тыс. ист./с`** и **`{w1_trk_min:.2f}–{w1_trk_max:.2f} млн треков/с`** при `batch_size = 120,000`), "
+            f"так и для воксельного фантома `W2_NEMA_Tb161` с полным каскадом атомной релаксации (**`{w2_p_tput:.1f} тыс. ист./с`** в `Parametric` и "
+            f"**`{w2_d_tput:.1f} тыс. ист./с`** в `Direct`, до **`{w2_trk_max:.2f} млн треков/с`** при `batch_size = 120,000`), удерживая долю хвостовой фазы "
+            f"`Tail Depletion Phase` в пределах `0.6%–1.2%`."
+        )
     lines.append("")
-    lines.append("### 8.3. Приоритизированная матрица дальнейших оптимизаций (Roadmap)")
+    lines.append("### 8.3. Приоритизированная матрица оптимизаций (Roadmap)")
     lines.append("")
     lines.append(
         "| Статус / Приоритет | Узел / Модуль | Описание | Реализация / Следующий шаг | Эффект (`Speedup`) |"
     )
     lines.append("| :---: | :--- | :--- | :--- | :---: |")
     lines.append(
-        "| **Выполнено** | `core/materials/`, `core/physics/` (`M1a`, `M1b`) | Компактная сетка NIST XCOM с дуплетами краев поглощения, 2-уровневый лог-индекс `energy_bin_map` и парциальные доли `element_partial_fractions` | Внедрено в `AttenuationDatabase`, `MaterialBank`, `PhysicsCompiler`, `transport_kernels.py` | **`2.03x–2.92x`** на запросах сечений, размер `.h5` **`3.52 -> 0.74 МБ`** |"
+        f"| **Выполнено** | `core/materials/`, `core/physics/` (`M1a`, `M1b`) | Компактная сетка NIST XCOM с дуплетами краев поглощения, 2-уровневый лог-индекс `energy_bin_map`, `WoodcockMajorantBank` и DFS-каскад `EPDL2017`/`EADL` | Внедрено в `AttenuationDatabase`, `MaterialBank`, `PhysicsCompiler`, `processes_kernels.py` | **`{m1a.speedup_factor:.2f}x–{m1b.speedup_factor:.2f}x`** на запросах LAC |"
     )
     lines.append(
-        "| **Выполнено** | `core/source/` (`M2`, `M3`) | Таблицы алиасов Воза (`Vose's Alias`), `SourceBuffer` и `@njit`-инжектор `inject_poisson_sources_kernel` | Внедрено в `alias_tables.py`, `source_compiler.py`, `source_kernels.py` | **`7.48x`** выборка вокселя, **`0` Steady Page Faults**, **`+25%..+28%`** на малых батчах `W2` |"
+        f"| **Выполнено** | `core/source/`, `core/transport/` (`M2`, `M3`) | Композиционные источники `SpatialDistribution`, таблицы Воза, `SecondarySource` LIFO и единое ядро `finalize_step_kernel` | Внедрено в `sources.py`, `source_kernels.py`, `secondary_source.py`, `transport_kernels.py` | **`{m3.speedup_factor:.2f}x`** выборка вокселя, **`0` Steady PF** в `P2/P4/P5` |"
     )
     lines.append(
-        "| **Выполнено** | `core/data/data_handlers.py` (`M4`, `M5`) | Векторизованный LUT `volume_id` и прямая булева фильтрация `HistoryAssemblerHandler` | Внедрено в `SensitiveVolumeHandler` и `HistoryAssemblerHandler` | **`38.51x`** и **`27.89x`** на фильтрации чанков |"
+        f"| **Выполнено** | `core/data/` (`M4`, `M5`) | Векторизованный LUT `SensitiveVolumeHandler`, `@njit`-ядро `DoseMapHandler`, `DatasetWriteBuffer` и семейная генеалогия `HistoryAssemblerHandler` | Внедрено в `data_handlers.py`, `dose_map_handler.py`, `dataset_write_buffer.py` | **`{m4.speedup_factor:.1f}x`** и **`{m5.speedup_factor:.1f}x`** на фильтрации чанков |"
     )
     lines.append(
-        "| **P1 (Next)** | [`core/source/source_kernels.py`](../../../core/source/source_kernels.py), [`docs/plans/composable_sources_and_secondary_radiation_plan.md`](../../../docs/plans/composable_sources_and_secondary_radiation_plan.md) | В `W1_PointSource` пошаговое прореживание Льюиса–Шедлера при $\\lambda = 0$ и матричное умножение нулевых локальных координат тратят `~350 нс/частицу` | В рамках композиционной модели `SpatialDistribution` (`PointDistribution`) + быстрый путь для стационарного одиночного источника ($\\lambda = 0$) исключить холостой розыгрыш `u2` и матричное умножение `(0,0,0)` | Сокращение времени `P2_Source` для `PointSource` в **`2.5x–3.0x` раза** |"
+        "| **P1 (Next)** | [`core/data/data_handlers.py`](../../../core/data/data_handlers.py), [`docs/architecture_backlog.md` (п. 35)](../../../docs/architecture_backlog.md) | Поштучная сборка семейных деревьев `_FamilyTree` через Python `dict` (`_pid_to_tree`) в `HistoryAssemblerHandler` занимает `~15%–20%` сквозного однопоточного времени (Раздел 1.3) | Заменить объектный граф `_FamilyTree` и `_pid_to_tree` на плоский Data-Oriented реестр Union-Find корней семей в `@njit` | Сокращение CPU-фазы `HistoryAssemblerHandler` до **`< 5–8 мс`** (**`8x–15x`**) |"
     )
     lines.append(
-        "| **P2 (Next)** | [`core/physics/processes_kernels.py`](../../../core/physics/processes_kernels.py), [`core/transport/transport_kernels.py`](../../../core/transport/transport_kernels.py) | Компиляция замыканий `ParticlePropagator` при холодном старте процесса (`1.61 с`) | Кэширование фабрик `@njit`-замыканий по `process_id` и `tuple(process_ids)` | **`1.61 с -> < 5 мс`** на холодный старт воркера |"
+        "| **P2 (Next)** | [`core/source/source_kernels.py`](../../../core/source/source_kernels.py) | В `W1_PointSource` прореживание Льюиса–Шедлера при $\\lambda = 0$ и матричное преобразование локального нуля занимают `~49%–50%` шага `Full-Bank` (Раздел 7.2) | Выделить быстрый путь в `inject_poisson_sources_kernel` для стационарного одноканального источника ($\\lambda = 0$, `PointDistribution`) | Сокращение `P2_Source` на `PointSource` в **`2.0x–2.5x` раза** |"
+    )
+    lines.append(
+        f"| **P3 (Next)** | [`core/physics/processes_kernels.py`](../../../core/physics/processes_kernels.py), [`core/transport/transport_kernels.py`](../../../core/transport/transport_kernels.py) | Компиляция замыканий `ParticlePropagator` при холодном старте процесса (`{cold_compile_sec:.2f} с`) | Кэширование фабрик `@njit`-замыканий по `process_id` и `tuple(process_ids)` | **`{cold_compile_sec:.2f} с -> < 5 мс`** на холодный старт воркера |"
     )
     lines.append("")
 

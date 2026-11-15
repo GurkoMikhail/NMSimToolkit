@@ -7,11 +7,11 @@
     "emission_mode": "Cone (0.25 rad)",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 2.0795896999770775,
-    "median_time_direct": 1.5757039000745863,
-    "throughput_parametric": 480.864085839155,
-    "throughput_direct": 634.6370025184711,
-    "speedup_factor": 1.3197845736617393
+    "median_time_parametric": 2.4643821999779902,
+    "median_time_direct": 1.924194700026419,
+    "throughput_parametric": 405.7812136481635,
+    "throughput_direct": 519.697928689997,
+    "speedup_factor": 1.2807343248290595
   },
   {
     "scenario_label": "LEUHR / Tc-99m (Cone)",
@@ -21,11 +21,11 @@
     "emission_mode": "Cone (0.25 rad)",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 2.0407796000363305,
-    "median_time_direct": 1.656903599970974,
-    "throughput_parametric": 490.008818189969,
-    "throughput_direct": 603.5354138994678,
-    "speedup_factor": 1.231682760585517
+    "median_time_parametric": 2.396670999994967,
+    "median_time_direct": 1.949512200022582,
+    "throughput_parametric": 417.2454208366939,
+    "throughput_direct": 512.9488289370113,
+    "speedup_factor": 1.2293695827947142
   },
   {
     "scenario_label": "MEGP / In-111 (Cone)",
@@ -35,11 +35,11 @@
     "emission_mode": "Cone (0.25 rad)",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 1.8082589999539778,
-    "median_time_direct": 1.6382019999437034,
-    "throughput_parametric": 553.0181240770548,
-    "throughput_direct": 610.4253321839217,
-    "speedup_factor": 1.103807100721473
+    "median_time_parametric": 2.1758883000002243,
+    "median_time_direct": 2.0346565000363626,
+    "throughput_parametric": 459.5824151450683,
+    "throughput_direct": 491.4834518662626,
+    "speedup_factor": 1.0694130925595242
   },
   {
     "scenario_label": "HEGP / I-131 (Cone)",
@@ -49,11 +49,11 @@
     "emission_mode": "Cone (0.25 rad)",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 1.86387600004673,
-    "median_time_direct": 1.8555882000364363,
-    "throughput_parametric": 536.5163776854944,
-    "throughput_direct": 538.9126746873924,
-    "speedup_factor": 1.0044664004708217
+    "median_time_parametric": 2.26405200001318,
+    "median_time_direct": 2.20931180001935,
+    "throughput_parametric": 441.68596834091204,
+    "throughput_direct": 452.629637876936,
+    "speedup_factor": 1.0247770369005185
   },
   {
     "scenario_label": "LEHR / I-131 (Star Cone)",
@@ -63,11 +63,11 @@
     "emission_mode": "Cone (0.25 rad)",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 2.0051795000908896,
-    "median_time_direct": 2.804310700041242,
-    "throughput_parametric": 498.7084697178844,
-    "throughput_direct": 356.5938681421047,
-    "speedup_factor": 0.7150347142566621
+    "median_time_parametric": 2.261184000002686,
+    "median_time_direct": 2.6748377999756485,
+    "throughput_parametric": 442.246186068366,
+    "throughput_direct": 373.85444456075203,
+    "speedup_factor": 0.8453536883706636
   },
   {
     "scenario_label": "LEHR / Tc-99m (4pi Iso)",
@@ -77,10 +77,10 @@
     "emission_mode": "Isotropic 4pi",
     "num_particles": 1000000,
     "num_repeats": 3,
-    "median_time_parametric": 1.2039388000266626,
-    "median_time_direct": 1.2548423999687657,
-    "throughput_parametric": 830.6070042579023,
-    "throughput_direct": 796.9128234947202,
-    "speedup_factor": 0.959434268444093
+    "median_time_parametric": 1.3446327000274323,
+    "median_time_direct": 1.3266648999997415,
+    "throughput_parametric": 743.697516786256,
+    "throughput_direct": 753.7698479851204,
+    "speedup_factor": 1.0135435858954995
   }
 ]

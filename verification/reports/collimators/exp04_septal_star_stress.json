@@ -6,63 +6,63 @@
       "emitted_count": 2500000,
       "solid_angle_fraction": 0.030313643576310556,
       "total": {
-        "count": 351040,
-        "sensitivity": 0.004256520576411223,
-        "sensitivity_error": 7.184167248291531e-06,
+        "count": 351082,
+        "sensitivity": 0.004257029845623306,
+        "sensitivity_error": 7.184597008432448e-06,
         "fraction_of_total": 1.0
       },
       "geometric": {
-        "count": 8173,
-        "sensitivity": 9.910136357967448e-05,
-        "sensitivity_error": 1.0961976853616534e-06,
-        "fraction_of_total": 0.023282247037374658
+        "count": 8152,
+        "sensitivity": 9.884672897363347e-05,
+        "sensitivity_error": 1.094788474691051e-06,
+        "fraction_of_total": 0.02321964669222575
       },
       "septal_penetration": {
-        "count": 275793,
-        "sensitivity": 0.003344116281136567,
-        "sensitivity_error": 6.367804928673964e-06,
-        "fraction_of_total": 0.7856455104831358
+        "count": 275794,
+        "sensitivity": 0.0033441284065939977,
+        "sensitivity_error": 6.367816473200395e-06,
+        "fraction_of_total": 0.7855543719131143
       },
       "collimator_scatter": {
-        "count": 67074,
-        "sensitivity": 0.0008133029316949817,
-        "sensitivity_error": 3.1403296126980133e-06,
-        "fraction_of_total": 0.1910722424794895
+        "count": 67136,
+        "sensitivity": 0.0008140547100556742,
+        "sensitivity_error": 3.14178066276082e-06,
+        "fraction_of_total": 0.19122598139465993
       }
     },
     "sensitivity_direct": {
       "emitted_count": 2500000,
       "solid_angle_fraction": 0.030313643576310556,
       "total": {
-        "count": 351337,
-        "sensitivity": 0.004260121837268089,
-        "sensitivity_error": 7.1872057147851874e-06,
+        "count": 350648,
+        "sensitivity": 0.0042517673970984575,
+        "sensitivity_error": 7.180154913231895e-06,
         "fraction_of_total": 1.0
       },
       "geometric": {
-        "count": 8258,
-        "sensitivity": 0.00010013202746126904,
-        "sensitivity_error": 1.1018832226754795e-06,
-        "fraction_of_total": 0.02350449852990149
+        "count": 8179,
+        "sensitivity": 9.917411632425762e-05,
+        "sensitivity_error": 1.0965999843605887e-06,
+        "fraction_of_total": 0.023325386142228104
       },
       "septal_penetration": {
-        "count": 276293,
-        "sensitivity": 0.003350179009851829,
-        "sensitivity_error": 6.3735745832769655e-06,
-        "fraction_of_total": 0.7864045062148308
+        "count": 275366,
+        "sensitivity": 0.0033389387108137335,
+        "sensitivity_error": 6.362873501893728e-06,
+        "fraction_of_total": 0.7853060619196459
       },
       "collimator_scatter": {
-        "count": 66786,
-        "sensitivity": 0.0008098107999549908,
-        "sensitivity_error": 3.1335804412258207e-06,
-        "fraction_of_total": 0.19009099525526774
+        "count": 67103,
+        "sensitivity": 0.000813654569960467,
+        "sensitivity_error": 3.141008413106711e-06,
+        "fraction_of_total": 0.191368551938126
       }
     },
-    "anisotropy_contrast_parametric": 0.18096842105263158,
-    "anisotropy_contrast_direct": 0.17683456591299188,
-    "harmonic6_ratio_parametric": 0.10438070107276523,
-    "harmonic6_ratio_direct": 0.10103097408671094,
-    "azimuthal_profile_correlation": 0.9847913216810967,
+    "anisotropy_contrast_parametric": 0.18082215050110412,
+    "anisotropy_contrast_direct": 0.17754839254427626,
+    "harmonic6_ratio_parametric": 0.10443673506237217,
+    "harmonic6_ratio_direct": 0.10892664304963899,
+    "azimuthal_profile_correlation": 0.9826674432951845,
     "passed": true
   },
   {
@@ -72,63 +72,63 @@
       "emitted_count": 2500000,
       "solid_angle_fraction": 0.030313643576310556,
       "total": {
-        "count": 14655,
-        "sensitivity": 0.0001776985786443325,
-        "sensitivity_error": 1.4678816542271093e-06,
+        "count": 14783,
+        "sensitivity": 0.00017925063719543958,
+        "sensitivity_error": 1.4742781185066964e-06,
         "fraction_of_total": 1.0
       },
       "geometric": {
-        "count": 10047,
-        "sensitivity": 0.00012182447080447687,
-        "sensitivity_error": 1.215391885251759e-06,
-        "fraction_of_total": 0.6855680655066531
+        "count": 10069,
+        "sensitivity": 0.0001220912308679484,
+        "sensitivity_error": 1.2167218344920145e-06,
+        "fraction_of_total": 0.6811202056416154
       },
       "septal_penetration": {
-        "count": 3168,
-        "sensitivity": 3.841344913990074e-05,
-        "sensitivity_error": 6.824812395263871e-07,
-        "fraction_of_total": 0.21617195496417604
+        "count": 3241,
+        "sensitivity": 3.9298607532329005e-05,
+        "sensitivity_error": 6.902996398029873e-07,
+        "fraction_of_total": 0.2192383142799161
       },
       "collimator_scatter": {
-        "count": 1440,
-        "sensitivity": 1.746065869995488e-05,
-        "sensitivity_error": 4.601287578224332e-07,
-        "fraction_of_total": 0.09825997952917093
+        "count": 1473,
+        "sensitivity": 1.7860798795162182e-05,
+        "sensitivity_error": 4.6537120180120445e-07,
+        "fraction_of_total": 0.09964148007846851
       }
     },
     "sensitivity_direct": {
       "emitted_count": 2500000,
       "solid_angle_fraction": 0.030313643576310556,
       "total": {
-        "count": 14711,
-        "sensitivity": 0.00017837760426044186,
-        "sensitivity_error": 1.4706835305458764e-06,
+        "count": 14735,
+        "sensitivity": 0.00017866861523877444,
+        "sensitivity_error": 1.4718827019326204e-06,
         "fraction_of_total": 1.0
       },
       "geometric": {
-        "count": 10068,
-        "sensitivity": 0.0001220791054105179,
-        "sensitivity_error": 1.2166614137925614e-06,
-        "fraction_of_total": 0.6843858337298621
+        "count": 10076,
+        "sensitivity": 0.00012217610906996206,
+        "sensitivity_error": 1.2171446954059774e-06,
+        "fraction_of_total": 0.6838140481845945
       },
       "septal_penetration": {
-        "count": 3222,
-        "sensitivity": 3.9068223841149046e-05,
-        "sensitivity_error": 6.882732633714928e-07,
-        "fraction_of_total": 0.21901978111617157
+        "count": 3238,
+        "sensitivity": 3.926223116003743e-05,
+        "sensitivity_error": 6.899800812765798e-07,
+        "fraction_of_total": 0.2197488971835765
       },
       "collimator_scatter": {
         "count": 1421,
         "sensitivity": 1.723027500877492e-05,
         "sensitivity_error": 4.5708310637686635e-07,
-        "fraction_of_total": 0.09659438515396641
+        "fraction_of_total": 0.09643705463182897
       }
     },
-    "anisotropy_contrast_parametric": 0.7737003058103975,
-    "anisotropy_contrast_direct": 0.7108792846497765,
-    "harmonic6_ratio_parametric": 0.6869076744784502,
-    "harmonic6_ratio_direct": 0.6568971973754409,
-    "azimuthal_profile_correlation": 0.9331623801616442,
+    "anisotropy_contrast_parametric": 0.7647058823529411,
+    "anisotropy_contrast_direct": 0.7518463810930576,
+    "harmonic6_ratio_parametric": 0.6475722940987338,
+    "harmonic6_ratio_direct": 0.6646094085107788,
+    "azimuthal_profile_correlation": 0.9234538126197558,
     "passed": true
   }
 ]

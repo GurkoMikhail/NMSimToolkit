@@ -124,8 +124,8 @@
   ],
   "passed": true,
   "provenance": {
-    "git_sha": "303914454e3566d6cb4f5d09b2cfc3b697c85b5e",
-    "timestamp_utc": "2026-11-14T14:02:11.582974+00:00",
+    "git_sha": "738d0c50a010ef4b3479ae94e11df7ca5edc7426",
+    "timestamp_utc": "2026-11-14T15:01:08.297873+00:00",
     "quick_mode": false,
     "python_version": "3.14.3",
     "numpy_version": "2.5.3",
@@ -137,6 +137,6 @@
       "core/physics/g4coherent_arrays.py": "bef7f2440f9d30bb4eeaff73ffd953019979513f062ee5e8c82944b5b5ab78c0",
       "core/materials/atomic_properties.py": "22f4061cfac56ae0f93b7b242111a957aa38ef326571bcf15b3cd4d09c972600"
     },
-    "elapsed_seconds": 18.6187
+    "elapsed_seconds": 19.0371
   }
 }

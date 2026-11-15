@@ -269,7 +269,7 @@ HANDLER_SPECS: Tuple[Tuple[str, str, Optional[str], bool], ...] = (
     ("H3_HistoryAssembler_Full_Gzip", "HistoryAssembler (полный штатный, gzip)", "gzip", False),
     ("H4_HistoryAssembler_Full_NoComp", "HistoryAssembler (полный, без сжатия)", None, False),
     ("H5_DirectStream", "DirectStreamHandler (все объемы сцены, gzip)", "gzip", False),
-    ("H6_DoseMap", "DoseMapHandler (3D-сетка дозы np.add.at)", None, False),
+    ("H6_DoseMap", "DoseMapHandler (3D-сетка дозы @njit)", None, False),
     ("H7_Combined_History_And_Dose", "HistoryAssembler + DoseMapHandler (gzip)", "gzip", False),
 )
 

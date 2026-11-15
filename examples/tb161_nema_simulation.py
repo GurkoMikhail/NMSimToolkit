@@ -38,7 +38,7 @@ from core.materials.materials import MaterialArray
 from core.other.typing_definitions import Float
 from core.scene.gamma_camera_node import GammaCameraNode
 from core.scene.gantry_node import GantryNode
-from core.source.sources import Source
+from core.source.sources import DiscreteSpectrum, Source
 from core.transport.propagator import ParticlePropagator
 from core.transport.simulation_managers import SimulationManager
 from settings.database_setting import attenuation_database, material_database
@@ -221,11 +221,15 @@ def build_nema_phantom(activity: float = float(100.0 * units.MBq)) -> WoodcockVo
 
     raw_activity = _load_voxel_grid(PROJECT_ROOT / "phantoms" / "nema" / "nema_voxel_size_4.2_mm.dat")
 
+    tb161_spectrum = DiscreteSpectrum.from_energies(
+        energies=[line[0] for line in TB161_ENERGY_SPECTRUM],
+        probabilities=[line[1] for line in TB161_ENERGY_SPECTRUM],
+    )
     source = Source.from_voxels(
         distribution=raw_activity,
         activity=Float(activity),
         voxel_size=Float(4.2 * units.mm),
-        energy=TB161_ENERGY_SPECTRUM,
+        energy=tb161_spectrum,
         half_life=Float(TB161_HALF_LIFE),
         name="Source",
     )

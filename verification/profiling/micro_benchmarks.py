@@ -250,32 +250,14 @@ def _bench_source_buffer_voxel_positions_kernel(
     voxel_prob = source_buffer.voxel_prob
     voxel_alias = source_buffer.voxel_alias
 
-    ny = source_buffer.grid_shape[source_idx, 1]
-    nz = source_buffer.grid_shape[source_idx, 2]
-    voxel_sz = source_buffer.voxel_size[source_idx]
-    half_x = source_buffer.half_size[source_idx, 0]
-    half_y = source_buffer.half_size[source_idx, 1]
-    half_z = source_buffer.half_size[source_idx, 2]
-    jitter_x = source_buffer.cell_jitter[source_idx, 0]
-    jitter_y = source_buffer.cell_jitter[source_idx, 1]
-    local_to_global = source_buffer.local_to_global
-
     for sample_idx in range(num_samples):
         chosen_vox = _sample_alias(voxel_prob, voxel_alias, vox_start, vox_count, rng_context)
         flat_idx = Index(voxel_index[chosen_vox])
         pos_x, pos_y, pos_z = _sample_voxel_position(
-            flat_idx,
-            ny,
-            nz,
-            voxel_sz,
-            half_x,
-            half_y,
-            half_z,
-            local_to_global,
+            source_buffer,
             source_idx,
+            flat_idx,
             rng_context,
-            jitter_x,
-            jitter_y,
         )
         out_x[sample_idx] = pos_x
         out_y[sample_idx] = pos_y

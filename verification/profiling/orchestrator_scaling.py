@@ -76,8 +76,8 @@ def _prepare_benchmark_protocol_dict(
     cfg["pool_size"] = pool_size
     cfg["logging"] = {
         "output_dir": str(output_dir / "logs"),
-        "level": "WARNING",
-        "console": False,
+        "file_level": "WARNING",
+        "console_level": "OFF",
         "per_task_files": True,
         "filename_pattern": "task_{task_id}.log",
     }
