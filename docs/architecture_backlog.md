@@ -331,7 +331,7 @@
    * Предрасчет таблиц `prob` и `alias` (метод псевдонимов Уокера–Воза) для выборки индекса вокселя за $\mathcal{O}(1)$ и прямая генерация `x, y, z` в SoA-массивы `ParticleBank`.
 3. **[РЕАЛИЗОВАНО] Векторизованные целочисленные LUT и причинно-следственная сборка историй в [`core/data/data_handlers.py`](../core/data/data_handlers.py):**
    * Замена Python-цикла со строками `dtype=object` и `np.isin` в [`SensitiveVolumeHandler`](../core/data/data_handlers.py) на предрассчитанные булеву маску `_is_target_lut` и целочисленную таблицу отображения `_volume_to_group_lut` по `volume_id`.
-   * Перевод [`HistoryAssemblerHandler`](../core/data/data_handlers.py) с глобальной конкатенации `np.intersect1d` + `np.isin` на инкрементальную сборку семейных деревьев `_FamilyTree` по `parent_ID` с удержанием ветвей при наличии ожидающих в `SecondaryActivationBuffer` потомков (`pending_parent_ids`) и сбросом полных деревьев только после завершения всех участников семьи *(план де-питонизации и перевода на плоские таблицы Union-Find зафиксирован в Разделе 35)*.
+   * Перевод [`HistoryAssemblerHandler`](../core/data/data_handlers.py) с глобальной конкатенации `np.intersect1d` + `np.isin` на инкрементальную сборку причинных семей по `parent_ID` с удержанием ветвей при наличии ожидающих в `SecondaryActivationBuffer` потомков (`pending_parent_ids`) и сбросом полных семей только после завершения всех участников *(де-питонизация и перевод на плоский `@njit`-реестр `GenealogyTracker` выполнены в Разделе 35)*.
 
 ---
 
@@ -541,31 +541,35 @@
 
 ---
 
-## 35. Векторизация и `@njit`-ускорение причинной сборки семейных историй в `HistoryAssemblerHandler` (Приоритет P1)
+## 35. Векторизация и `@njit`-ускорение причинной сборки семейных историй в `HistoryAssemblerHandler` [РЕАЛИЗОВАНО]
 
-> **Статус: запланировано (Приоритет P1 по итогам профилирования [`PROFILING_REPORT.md`](../verification/reports/profiling/PROFILING_REPORT.md), Разделы 1.1–1.3, 2, 3 и 8.3).**
+### Статус:
+* **Завершено:**
+  1. **Безаллокационный `@njit(nogil=True, cache=True)`-реестр генеалогии ([`core/data/genealogy_kernels.py`](../core/data/genealogy_kernels.py), [`core/data/genealogy_tracker.py`](../core/data/genealogy_tracker.py)):**
+     * Реализован переиспользуемый класс [`GenealogyTracker`](../core/data/genealogy_tracker.py) поверх плоского пакета массивов [`GenealogyBuffers`](../core/data/genealogy_kernels.py) с открытой хеш-таблицей степени двойки (`SplitMix64`) и удалением методом обратного сдвига кластера (алгоритм Кнута R без образования `tombstones`), благодаря чему потребление памяти зависит строго от числа одновременно живых/отложенных частиц, а не от разброса `particle_ID` или наличия долгоживущих ветвей.
+     * Внедрены направленный лес непересекающихся множеств (`_union_to_parent`, сжатие путей половинным шагом), интрузивные циклические односвязные списки участников семьи (`next_member` со склейкой за $\mathcal{O}(1)$ и полным возвратом слотов в `free_slots`), идемпотентный конечный автомат состояния слота (`STATE_UNSEEN -> STATE_ALIVE -> STATE_DEAD`), явный учёт отложенных корней `deferred_roots` (корректно освобождаемых даже при отсечке вторичных потомков по `emission_time >= stop_time`), а также агрегация на корне семьи 64-битной маски сработавших детекторов `hit_mask` и суммарного энерговыделения `scored_energy` (задел под ПЭТ-совпадения и энергетические пороги триггера).
+  2. **Перевод [`HistoryAssemblerHandler`](../core/data/data_handlers.py) и оптимизация горячего контура телеметрии ([`core/transport/simulation_managers.py`](../core/transport/simulation_managers.py)):**
+     * Полностью удалены класс `_FamilyTree`, словари `_pid_to_tree` / `_deferred_trees` и конвертации `.tolist()`; хранение входных пакетов переведено на очереди `collections.deque[_RetainedChunk]` с однопроходной `@njit`-классификацией строк (`EMIT / RETAIN / DROP`) и автоматическим сжатием неполных старых чанков до `RETAIN`-среза.
+     * В [`DirectStreamHandler._format_raw_interactions`](../core/data/data_handlers.py) устранены холостые аллокации 9 нулевых массивов при `fill_missing=True`, а в [`SimulationManager._collect_pending_parent_ids`](../core/transport/simulation_managers.py) выборка ожидающих `parent_ID` переведена на однопроходное ядро `collect_pending_parent_ids_kernel` без сортировки `np.unique`.
+  3. **Верификация и контрольный бенчмарк ([`tests/data/test_genealogy_tracker.py`](../tests/data/test_genealogy_tracker.py), [`verification/profiling/data_handlers_benchmark.py`](../verification/profiling/data_handlers_benchmark.py)):**
+     * На контрольном стенде `25,000` историй доля собственного CPU-времени `HistoryAssemblerHandler` снижена до **`0.0–4.3 мс`** на `W1_PointSource` (ускорение **`~19x–39x`**) и до **`4.8–8.9 мс`** (`2.8%–4.8%` от времени транспорта против прежних `85%–88%`, относительное ускорение **`~18x–25x`**) на воксельном фантоме `W2_NEMA_Tb161` с полным каскадом атомной релаксации.
+
+---
+
+## 36. Причинная агрегация вторичных флуоресцентных и каскадных вспышек в онлайн-спектре и проекциях `GuiStreamDataHandler`
+
+> **Статус: в бэклоге.**
 
 ### Суть проблемы и текущие ограничения:
-* После внедрения причинно-следственной генеалогии вторичных каскадов (`parent_ID`) в [`HistoryAssemblerHandler`](../core/data/data_handlers.py) сборка семейных историй опирается на поштучные объекты Python [`_FamilyTree`](../core/data/data_handlers.py) (`members: set`, `alive: set`, `initial_slices: dict`, `interaction_slices: dict`) и глобальный словарь `_pid_to_tree: Dict[int, _FamilyTree]`:
-  1. На каждую рождённую частицу (включая `> 99%` частиц, никогда не попадающих в чувствительные объёмы детектора) создаётся экземпляр `_FamilyTree` с наборами `set`/`dict`, а входные массивы NumPy конвертируются через `.tolist()` и обходятся питоновскими циклами в `_register_initial_chunk`, `_register_interactions_chunk` и `_process_dead_particles`.
-  2. По данным `cProfile` и бенчмарка обработчиков ([`PROFILING_REPORT.md`](../verification/reports/profiling/PROFILING_REPORT.md), Разделы 1.3 и 2) на каждые `25,000` историй в `W2_NEMA_Tb161` выполняется `~80,300` вызовов `_get_or_create_tree` и `~186,000` вызовов `dict.get`: собственное CPU-время `HistoryAssemblerHandler` выросло с `3–4 мс` до **`69–84 мс`** (`49.7%–68.0%` сквозного однопоточного времени в Разделе 1.1 и `56.1%–64.8%` в фазе `P10: Data+HDF5` Раздела 3), а отставание потока `DataManager` (`Tail Drain Lag` в двухпоточном режиме Раздела 1.2) достигло `112–165 мс`.
-  3. В `_process_dead_particles` проверка ожидающих вторичных потомков `tree.members & pending_set` выполняет теоретико-множественное пересечение в Python для каждого завершившегося дерева.
+* В [`GuiStreamDataHandler._accumulate_hits_for_detector`](../gui/controllers/stream_handlers.py) накопление сцинтилляционной вспышки (центроида Ангера и суммарной энергии для онлайн-спектра GUI) выполняется в словаре `_pending_histories` по ключу `(particle_id, det_idx)` без учёта генеалогии `parent_ID` и ожидающих вторичных частиц `pending_parent_ids`.
+* При включённой атомной релаксации (`enable_atomic_relaxation=True`) вторичный характеристический рентгеновский фотон кристалла (например, $K_\alpha$-квант иода $\approx 28.6\text{ кэВ}$ в $\text{NaI(Tl)}$, испущенный после фотоэффекта первичного фотона $140.5\text{ кэВ}$ и поглощённый на субмиллиметровом расстоянии в том же кристалле спустя $\sim 10^{-15}\text{ с}$) получает собственный `particle_ID`:
+  1. Онлайн-обработчик разбивает единую физическую сцинтилляционную вспышку на два отдельных ложных отсчёта ($\approx 112\text{ кэВ}$ и $\approx 28.6\text{ кэВ}$) вместо формирования единого отсчёта фотопика $140.5\text{ кэВ}$ с объединённым энергетически взвешенным центроидом;
+  2. Поштучный обход словаря `_pending_histories` и `set(dead_arr.tolist())` в `_handle_dead_particles` создаёт лишнюю нагрузку на Python/GIL при потоковой визуализации.
 
 ### Принятое архитектурное решение:
-* Заменить объектный граф `_FamilyTree` и словари Python на **Data-Oriented реестр непересекающихся множеств (Union-Find / таблица корней семей `root_id`) в плоских типизированных массивах NumPy с обработкой в `@njit`-ядрах**:
-  1. Поскольку `particle_ID` выдаются монотонно возрастающими (начиная с произвольного `particle_id_start` при `Stateful Resume`), все активные и удерживаемые частицы индексируются в компактном плоском окне слотов `slot = pid - base_pid` (с автоматическим расширением ёмкости и сдвигом `base_pid` по мере выбывания старых чанков):
-     * `parent_or_root[slot]: int64` — родитель/корень семьи в структуре Union-Find со сжатием путей за амортизированное $\mathcal{O}(1)$ внутри `@njit`;
-     * `alive_flag[slot]: uint8` — признак активности конкретной частицы;
-     * `alive_count[root_slot]: int32` — счётчик живых участников семьи;
-     * `has_scored[root_slot]: uint8` — булев флаг попадания хотя бы одного участника семьи в чувствительный объём (`_is_target_lut[volume_id]`).
-  2. Удержание семей с ожидающими потомками в `SecondaryActivationBuffer` (`pending_parent_ids`) выполняется за один линейный `@njit`-проход по массиву `pending_parent_ids` с маркировкой `has_pending[find_root(parent_pid)] = 1` без теоретико-множественных пересечений.
-  3. Отказ от хранения поштучных списков строк `Dict[seq_id, List[int]]` внутри каждого дерева: входные SoA-чанки `INITIAL_STATES` и `INTERACTIONS` хранятся в компактной кольцевой/блочной очереди необработанных чанков вместе с вектором `row_root_slot: int64[N]`. При сбросе готовых семей (`alive_count == 0` и `has_pending == 0`) строки завершённых зачётных семей (`ready & has_scored`) извлекаются из удерживаемых чанков единой векторной маской, а чанки, в которых не осталось незавершённых строк (`alive_count > 0` или `has_pending == 1`), целиком освобождаются из памяти со сдвигом `base_pid`.
+* Перевести агрегацию сцинтилляционных импульсов в [`GuiStreamDataHandler`](../gui/controllers/stream_handlers.py) с индивидуального `particle_ID` на корень причинной семьи `root_pid` (с опциональным разделением по разрешающему окну времени детектора $\Delta t \le \tau_{\text{resolve}}$ для задержанных изомерных распадов), переиспользовав реализованный в Разделе 35 Data-Oriented реестр [`GenealogyTracker`](../core/data/genealogy_tracker.py).
 
 ### Пошаговый план будущей реализации:
-1. Выделить изолированный модуль `@njit(cache=True)`-ядер генеалогии `core/data/handlers/history_assembler_kernels.py` (регистрация `INITIAL_STATES` с Union-Find слиянием `parent_ID` независимо от порядка строк внутри чанка, маркировка `has_scored` по `INTERACTIONS`, декремент `alive_count` по `DEAD_PARTICLES`, линейная разметка `pending_parent_ids` и классификация строк чанка на `emit / retain / drop`).
-2. Перевести [`HistoryAssemblerHandler`](../core/data/data_handlers.py) на плоский буфер состояния семей и очередь удерживаемых SoA-чанков с полным удалением класса `_FamilyTree` и питоновских циклов `.tolist()`, сохранив все существующие контракты:
-   * полную генеалогию произвольной глубины каскада ($K \to L \to M \to N$);
-   * корректную работу как при `save_initial_states=True`, так и при `save_initial_states=False` (когда связь `parent_ID` всё равно приходит в канале `INITIAL_STATES`, но сами начальные состояния не буферизуются для записи);
-   * поддержку произвольного стартового `particle_ID` при досчёте симуляции (`Stateful Resume`) и защиту от некорректных/внешних `parent_ID < base_pid`;
-   * детерминированный хронологический порядок записи `initial_states` и стабильную сортировку `interactions` по `particle_ID`.
-3. Подтвердить сохранение всех инвариантов на существующем пакете тестов `tests/data/` (добавив стресс-тест многопоколенных каскадов со сдвигом окна `base_pid` и ненулевым `particle_id_start`) и выполнить контрольный прогон [`verification/run_profiling.py`](../verification/run_profiling.py) (целевой ориентир: сокращение CPU-фазы `HistoryAssemblerHandler` на `W2_NEMA_Tb161` с `69–84 мс` обратно до `< 5–8 мс`).
+1. Подписать `GuiStreamDataHandler` на регистрацию связей `(particle_ID, parent_ID)` из `ChunkType.INITIAL_STATES` через экземпляр `GenealogyTracker` (даже если визуализация 3D-треков отключена или усечена лимитом `max_tracks_per_batch`) и передавать `pending_parent_ids` при обработке `ChunkType.DEAD_PARTICLES`.
+2. Агрегировать энерговыделение $E_{\text{sum}}$ и взвешенные координаты $(w_x, w_y)$ в кристалле по ключу `(family_root_id, det_idx)`, коммитя итоговый импульс в `_projection_array` и кольцевой буфер спектра только после полного завершения всех участников семьи (`ready_roots`).
+3. Покрыть тестом в [`tests/data/test_data_handlers.py`](../tests/data/test_data_handlers.py) сценарий фотоэффекта с перепоглощением флуоресцентного кванта иода в том же кристалле (проверка формирования ровно одного отсчёта суммарной энергии $E_0$ в проекции и спектре) и сценарий вылета флуоресцентного кванта из кристалла (формирование отсчёта пика вылета $E_0 - E_{K\alpha}$).

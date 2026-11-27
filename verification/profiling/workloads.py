@@ -17,6 +17,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from core.data.distribution_loader import DistributionLoader
+from core.data.genealogy_kernels import collect_pending_parent_ids_kernel
+from core.data.genealogy_tracker import GenealogyTracker
 from core.geometry.direct_collimators import CollimatorHoleShape, DirectParallelCollimator
 from core.geometry.geometries import Box
 from core.geometry.geometry_compiler import GeometryCompiler
@@ -45,6 +47,7 @@ from core.transport.transport_kernels import (
     _push_to_escaped_particles_kernel,
     _push_to_initial_state_kernel,
     _push_uncollided_to_initial_state_kernel,
+    finalize_step_kernel,
 )
 from settings.database_setting import attenuation_database, material_database
 from settings.processes_settings import processes_list
@@ -550,6 +553,51 @@ def warmup_propagator_instance(
     warm_data_buf.initial_states.cursor[0] = 0
     warm_data_buf.dead_particles.cursor[0] = 0
     warm_data_buf.escaped_particles.cursor[0] = 0
+
+    finalize_step_kernel(
+        warm_bank,
+        target_proc_indices,
+        Float(0.0),
+        warm_data_buf.initial_states,
+        warm_data_buf.escaped_particles,
+        warm_data_buf.dead_particles,
+    )
+    warm_data_buf.initial_states.cursor[0] = 0
+    warm_data_buf.dead_particles.cursor[0] = 0
+    warm_data_buf.escaped_particles.cursor[0] = 0
+
+    # Предварительный прогрев модульных @njit-ядер генеалогии историй (mutable и readonly сигнатуры)
+    warm_tracker = GenealogyTracker(initial_capacity=64)
+    warm_pids = np.array([0, 1], dtype=np.int64)
+    warm_parents = np.array([-1, 0], dtype=np.int64)
+    warm_vids = np.array([0, 0], dtype=np.int64)
+    warm_edep = np.array([0.05, 0.05], dtype=np.float64)
+    warm_target_lut = np.array([True], dtype=np.bool_)
+    warm_group_lut = np.array([0], dtype=np.int32)
+    for make_readonly in (False, True):
+        pids_arg = warm_pids.view()
+        parents_arg = warm_parents.view()
+        vids_arg = warm_vids.view()
+        edep_arg = warm_edep.view()
+        if make_readonly:
+            pids_arg.flags.writeable = False
+            parents_arg.flags.writeable = False
+            vids_arg.flags.writeable = False
+            edep_arg.flags.writeable = False
+        warm_tracker.register_initial(pids_arg, parents_arg)
+        warm_tracker.register_interactions(pids_arg, vids_arg, warm_target_lut, warm_group_lut, edep_arg)
+        warm_tracker.mark_dead_and_pending(pids_arg[:1], parents_arg[1:])
+        warm_tracker.mark_dead_and_pending(pids_arg[1:], None)
+        warm_tracker.classify_chunk_rows(pids_arg)
+        warm_tracker.release_ready_families()
+    collect_pending_parent_ids_kernel(
+        warm_parents,
+        np.int64(1),
+        warm_bank.state.is_active,
+        warm_bank.state.is_uncollided,
+        warm_bank.initial_state.parent_ID,
+        np.empty(batch_n + 2, dtype=np.int64),
+    )
 
     compile_start = time.perf_counter()
 

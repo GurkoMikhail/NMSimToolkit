@@ -14,6 +14,7 @@ import hepunits as units
 import numpy as np
 from numpy.typing import NDArray
 
+from core.data.genealogy_kernels import collect_pending_parent_ids_kernel
 from core.geometry.geometry_compiler import GeometryCompiler
 from core.other.typing_definitions import Float, ID, Index
 from core.particles.particles import ParticleBank
@@ -42,6 +43,7 @@ DEFAULT_CONSUMED_CHUNK_TYPES: FrozenSet[ChunkType] = frozenset({
     ChunkType.INTERACTIONS,
     ChunkType.DEAD_PARTICLES,
 })
+_EMPTY_PENDING_IDS: NDArray[ID] = np.empty(0, dtype=ID)
 
 
 class SimulationState(Enum):
@@ -86,6 +88,7 @@ class SimulationManager(threading.Thread):
     primary_source: PrimarySource
     secondary_source: SecondarySource
     sources: Tuple[ParticleSource, ...]
+    _pending_parents_scratch: NDArray[ID]
     geometry_buffer: NDArray[Any]
     physics_buffer: PhysicsBuffer
     seed: Optional[int]
@@ -193,6 +196,10 @@ class SimulationManager(threading.Thread):
             stop_time=self.stop_time,
         )
         self.sources = (self.secondary_source, self.primary_source)
+        self._pending_parents_scratch: NDArray[ID] = np.empty(
+            self.secondary_source.activation_buffer.capacity + self.bank.capacity,
+            dtype=ID,
+        )
         self.seed = None if seed is None else int(seed)
 
         if rng is not None:
@@ -284,31 +291,28 @@ class SimulationManager(threading.Thread):
 
     def _collect_pending_parent_ids(self) -> NDArray[ID]:
         """
-        Собирает уникальные идентификаторы родителей для вторичных частиц,
-        которые ещё не записали свой INITIAL_STATES (ожидают в activation_buffer
-        или инжектированы в ParticleBank без первого шага).
+        Собирает идентификаторы родителей для вторичных частиц, которые ещё не записали
+        свой INITIAL_STATES (ожидают в activation_buffer или инжектированы в ParticleBank
+        без первого шага), за один безаллокационный @njit-проход.
         """
-        chunks: List[NDArray[ID]] = []
-
         act_buffer = self.secondary_source.activation_buffer
-        act_count = act_buffer.cursor_value
-        if act_count > 0:
-            act_parents = act_buffer.parent_ID[:act_count]
-            valid_act = act_parents[act_parents >= 0]
-            if valid_act.size > 0:
-                chunks.append(valid_act)
+        required_scratch = act_buffer.capacity + self.bank.capacity
+        if self._pending_parents_scratch.shape[0] < required_scratch:
+            self._pending_parents_scratch = np.empty(required_scratch, dtype=ID)
 
-        bank_state = self.bank.state
-        bank_init = self.bank.initial_state
-        bank_pending_mask = bank_state.is_active & bank_state.is_uncollided & (bank_init.parent_ID >= 0)
-        if np.any(bank_pending_mask):
-            chunks.append(bank_init.parent_ID[bank_pending_mask])
-
-        if not chunks:
-            return np.empty(0, dtype=ID)
-
-        merged = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
-        return np.unique(merged).astype(ID, copy=False)
+        pending_count = int(
+            collect_pending_parent_ids_kernel(
+                act_buffer.parent_ID,
+                np.int64(act_buffer.cursor_value),
+                self.bank.state.is_active,
+                self.bank.state.is_uncollided,
+                self.bank.initial_state.parent_ID,
+                self._pending_parents_scratch,
+            )
+        )
+        if pending_count <= 0:
+            return _EMPTY_PENDING_IDS
+        return self._pending_parents_scratch[:pending_count].copy()
 
     def _flush_channel(self, chunk_type: ChunkType) -> None:
         """Сбрасывает буфер одного канала телеметрии в очередь, если в нём есть записи."""

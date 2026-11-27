@@ -5,6 +5,8 @@
 """
 
 import abc
+from collections import deque
+from dataclasses import dataclass
 import json
 import logging
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
@@ -14,6 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from core.data.dataset_write_buffer import DEFAULT_BUFFER_SIZE, DatasetWriteBuffer
+from core.data.genealogy_tracker import GenealogyTracker
 from core.geometry.flattened_scene import FlattenedScene
 from core.geometry.volumes import Volume
 from core.other.typing_definitions import ID
@@ -219,18 +222,24 @@ class DirectStreamHandler(BaseDataHandler):
 
         if fill_missing:
             n_events = len(next(iter(interactions.values()))) if interactions else 0
-            for def_key, def_arr in (
-                ('global_position', np.zeros((n_events, 3), dtype=target_float_dtype)),
-                ('global_direction', np.zeros((n_events, 3), dtype=target_float_dtype)),
-                ('process_code', np.zeros(n_events, dtype=np.uint8)),
-                ('species_code', np.zeros(n_events, dtype=np.uint8)),
-                ('energy_deposit', np.zeros(n_events, dtype=target_float_dtype)),
-                ('scattering_angles', np.zeros((n_events, 2), dtype=target_float_dtype)),
-                ('material_id', np.zeros(n_events, dtype=np.uint32)),
-                ('Z', np.zeros(n_events, dtype=np.int8)),
-                ('distance_traveled', np.zeros(n_events, dtype=target_float_dtype)),
-            ):
-                result.setdefault(def_key, def_arr)
+            if 'global_position' not in result:
+                result['global_position'] = np.zeros((n_events, 3), dtype=target_float_dtype)
+            if 'global_direction' not in result:
+                result['global_direction'] = np.zeros((n_events, 3), dtype=target_float_dtype)
+            if 'process_code' not in result:
+                result['process_code'] = np.zeros(n_events, dtype=np.uint8)
+            if 'species_code' not in result:
+                result['species_code'] = np.zeros(n_events, dtype=np.uint8)
+            if 'energy_deposit' not in result:
+                result['energy_deposit'] = np.zeros(n_events, dtype=target_float_dtype)
+            if 'scattering_angles' not in result:
+                result['scattering_angles'] = np.zeros((n_events, 2), dtype=target_float_dtype)
+            if 'material_id' not in result:
+                result['material_id'] = np.zeros(n_events, dtype=np.uint32)
+            if 'Z' not in result:
+                result['Z'] = np.zeros(n_events, dtype=np.int8)
+            if 'distance_traveled' not in result:
+                result['distance_traveled'] = np.zeros(n_events, dtype=target_float_dtype)
 
         return result
 
@@ -310,7 +319,7 @@ class SensitiveVolumeHandler(DirectStreamHandler):
 
     def __init__(
         self,
-        sensitive_volumes: List[SpatialNode],
+        sensitive_volumes: Sequence[SpatialNode],
         floating_point_precision: str = "float32",
         compression: Optional[str] = None,
         compression_opts: int = 4,
@@ -476,28 +485,22 @@ class SensitiveVolumeHandler(DirectStreamHandler):
             self._write_interactions(volume_data_map)
 
 
-class _FamilyTree:
+@dataclass(slots=True)
+class _RetainedChunk:
     """
-    Причинное семейное дерево частиц: корневой предок и все порождённые поколения.
-    Отслеживает активных участников и накопленные срезы телеметрии до полного вымирания ветви.
+    Удерживаемый SoA-чанк телеметрии в очереди ожидания до завершения всех его причинных семей.
     """
 
-    __slots__ = ("members", "alive", "has_scored", "initial_slices", "interaction_slices")
-
-    def __init__(self) -> None:
-        self.members: Set[int] = set()
-        self.alive: Set[int] = set()
-        self.has_scored: bool = False
-        self.initial_slices: Dict[int, Tuple[Mapping[str, np.ndarray], List[int]]] = {}
-        self.interaction_slices: Dict[int, Tuple[Mapping[str, np.ndarray], List[int]]] = {}
+    fields: Dict[str, np.ndarray]
+    particle_ids: NDArray[np.int64]
 
 
 class HistoryAssemblerHandler(SensitiveVolumeHandler):
     """
     Обработчик сборки полных причинных историй частиц, попавших в чувствительные объемы детекторов.
-    Группирует первичных предков и вторичные поколения в семейные деревья по parent_ID,
-    удерживает завершившиеся ветви при наличии ожидающих потомков и сбрасывает в HDF5 полные деревья
-    только после завершения всех участников зарегистрированной семьи.
+    Группирует первичных предков и вторичные поколения в семейные деревья по parent_ID через
+    Data-Oriented реестр GenealogyTracker, удерживает незавершённые ветви при наличии ожидающих
+    потомков и сбрасывает в HDF5 полные семьи только после завершения всех их участников.
     """
 
     _CONSUMED_CHUNK_TYPES: FrozenSet[ChunkType] = frozenset({
@@ -508,13 +511,15 @@ class HistoryAssemblerHandler(SensitiveVolumeHandler):
 
     def __init__(
         self,
-        sensitive_volumes: List[SpatialNode],
+        sensitive_volumes: Sequence[SpatialNode],
         save_initial_states: bool = True,
         floating_point_precision: str = "float32",
         compression: Optional[str] = None,
         compression_opts: int = 4,
         *,
         buffer_size: int = DEFAULT_BUFFER_SIZE,
+        min_coincidence_detectors: int = 1,
+        min_energy_deposit: float = 0.0,
     ) -> None:
         super().__init__(
             sensitive_volumes=sensitive_volumes,
@@ -524,14 +529,59 @@ class HistoryAssemblerHandler(SensitiveVolumeHandler):
             buffer_size=buffer_size,
         )
         self.save_initial_states = save_initial_states
+        if min_coincidence_detectors > 1:
+            lut_len = len(self._volume_to_group_lut)
+            for target_vol_idx in self.target_volumes:
+                group_idx = (
+                    int(self._volume_to_group_lut[target_vol_idx])
+                    if 0 <= target_vol_idx < lut_len
+                    else -1
+                )
+                if group_idx < 0:
+                    raise ValueError(
+                        "Для фильтра совпадений (min_coincidence_detectors > 1) все целевые "
+                        "чувствительные объёмы обязаны иметь непустое имя группы записи."
+                    )
+                if group_idx >= 64:
+                    raise ValueError(
+                        f"Индекс группы чувствительного объёма ({group_idx}) превышает предел "
+                        f"64-битной маски совпадений hit_mask [0, 63]."
+                    )
 
-        self._pid_to_tree: Dict[int, _FamilyTree] = {}
-        self._deferred_trees: Set[_FamilyTree] = set()
-        self._next_chunk_seq: int = 0
+        self._tracker = GenealogyTracker(
+            min_detectors=min_coincidence_detectors,
+            min_energy_deposit=min_energy_deposit,
+        )
+        self._initial_chunks: deque[_RetainedChunk] = deque()
+        self._interaction_chunks: deque[_RetainedChunk] = deque()
 
     @property
     def consumed_chunk_types(self) -> FrozenSet[ChunkType]:
         return self._CONSUMED_CHUNK_TYPES
+
+    @property
+    def tracked_particles_count(self) -> int:
+        """Количество частиц, отслеживаемых в реестре семей в данный момент."""
+        return self._tracker.tracked_particles_count
+
+    @property
+    def deferred_families_count(self) -> int:
+        """Количество вымерших семей, ожидающих эмиссии вторичных потомков."""
+        return self._tracker.deferred_families_count
+
+    @property
+    def retained_initial_chunks_count(self) -> int:
+        """Количество удерживаемых в памяти чанков начальных состояний."""
+        return len(self._initial_chunks)
+
+    @property
+    def retained_interaction_chunks_count(self) -> int:
+        """Количество удерживаемых в памяти чанков взаимодействий."""
+        return len(self._interaction_chunks)
+
+    def has_tracked_particle(self, particle_id: int) -> bool:
+        """Проверяет, удерживается ли частица с указанным particle_ID в активном реестре."""
+        return self._tracker.has_particle(particle_id)
 
     def process_chunk(self, chunk: Dict[str, Any]) -> None:
         chunk_type = chunk.get('type')
@@ -545,7 +595,7 @@ class HistoryAssemblerHandler(SensitiveVolumeHandler):
             self._register_interactions_chunk(data)
         elif chunk_type == ChunkType.DEAD_PARTICLES:
             dead_ids = np.asarray(data)
-            if len(dead_ids) > 0 or self._deferred_trees:
+            if len(dead_ids) > 0 or self._tracker.has_deferred_families:
                 pending_parent_ids = chunk.get('pending_parent_ids')
                 self._process_dead_particles(dead_ids, pending_parent_ids)
 
@@ -561,164 +611,108 @@ class HistoryAssemblerHandler(SensitiveVolumeHandler):
                 seen_names.add(node.name)
         return unique_nodes
 
-    def _get_or_create_tree(self, particle_id: int) -> _FamilyTree:
-        """Возвращает существующее семейное дерево частицы или создаёт новое."""
-        tree = self._pid_to_tree.get(particle_id)
-        if tree is None:
-            tree = _FamilyTree()
-            tree.members.add(particle_id)
-            tree.alive.add(particle_id)
-            self._pid_to_tree[particle_id] = tree
-        return tree
-
-    def _merge_trees(self, tree_a: _FamilyTree, tree_b: _FamilyTree) -> _FamilyTree:
-        """Объединяет два семейных дерева по стратегии union-by-size и возвращает объединённое дерево."""
-        if tree_a is tree_b:
-            return tree_a
-        if len(tree_b.members) > len(tree_a.members):
-            tree_a, tree_b = tree_b, tree_a
-
-        tree_a.members.update(tree_b.members)
-        tree_a.alive.update(tree_b.alive)
-        tree_a.has_scored = tree_a.has_scored or tree_b.has_scored
-
-        for seq_id, (chunk_ref, row_indices) in tree_b.initial_slices.items():
-            existing = tree_a.initial_slices.get(seq_id)
-            if existing is None:
-                tree_a.initial_slices[seq_id] = (chunk_ref, row_indices)
-            else:
-                existing[1].extend(row_indices)
-
-        for seq_id, (chunk_ref, row_indices) in tree_b.interaction_slices.items():
-            existing = tree_a.interaction_slices.get(seq_id)
-            if existing is None:
-                tree_a.interaction_slices[seq_id] = (chunk_ref, row_indices)
-            else:
-                existing[1].extend(row_indices)
-
-        for member_id in tree_b.members:
-            self._pid_to_tree[member_id] = tree_a
-
-        self._deferred_trees.discard(tree_b)
-        if tree_a.alive:
-            self._deferred_trees.discard(tree_a)
-
-        return tree_a
-
     def _register_initial_chunk(self, data: Mapping[str, np.ndarray]) -> None:
-        """Регистрирует участников чанка, связывает потомков с родителями и (опционально) сохраняет начальные состояния."""
-        particle_ids = data['particle_ID']
-        n_rows = len(particle_ids)
+        """Регистрирует участников чанка, связывает потомков с родителями и (опционально) удерживает начальные состояния."""
+        raw_pids = data['particle_ID']
+        n_rows = len(raw_pids)
         if n_rows == 0:
             return
 
-        pids = np.asarray(particle_ids, dtype=np.int64).tolist()
-        parents = (
-            np.asarray(data['parent_ID'], dtype=np.int64).tolist()
+        pids_i64 = np.asarray(raw_pids, dtype=np.int64)
+        parents_i64 = (
+            np.asarray(data['parent_ID'], dtype=np.int64)
             if 'parent_ID' in data
-            else [-1] * n_rows
+            else None
         )
+        self._tracker.register_initial(pids_i64, parents_i64)
 
-        chunk_copy: Optional[Dict[str, np.ndarray]] = None
-        seq_id = -1
         if self.save_initial_states:
-            chunk_copy = {key: np.array(val, copy=False) for key, val in data.items()}
-            if 'parent_ID' not in chunk_copy:
-                chunk_copy['parent_ID'] = np.full(n_rows, -1, dtype=ID)
-            seq_id = self._next_chunk_seq
-            self._next_chunk_seq += 1
-
-        # Проход 1: регистрация всех участников чанка и (при save_initial_states=True) их начальных записей
-        for row_idx in range(n_rows):
-            pid = pids[row_idx]
-            tree = self._get_or_create_tree(pid)
-            tree.alive.add(pid)
-            self._deferred_trees.discard(tree)
-
-            if chunk_copy is not None:
-                entry = tree.initial_slices.get(seq_id)
-                if entry is None:
-                    tree.initial_slices[seq_id] = (chunk_copy, [row_idx])
-                else:
-                    entry[1].append(row_idx)
-
-        # Проход 2: слияние потомков с родителями независимо от порядка строк внутри чанка
-        for row_idx in range(n_rows):
-            parent_pid = parents[row_idx]
-            if parent_pid < 0:
-                continue
-            parent_tree = self._pid_to_tree.get(parent_pid)
-            if parent_tree is None:
-                continue
-            child_tree = self._pid_to_tree[pids[row_idx]]
-            if parent_tree is not child_tree:
-                self._merge_trees(parent_tree, child_tree)
+            chunk_fields: Dict[str, np.ndarray] = {
+                field_key: np.asarray(field_val) for field_key, field_val in data.items()
+            }
+            if 'parent_ID' not in chunk_fields:
+                chunk_fields['parent_ID'] = np.full(n_rows, -1, dtype=ID)
+            self._initial_chunks.append(_RetainedChunk(fields=chunk_fields, particle_ids=pids_i64))
 
     def _register_interactions_chunk(self, data: Mapping[str, np.ndarray]) -> None:
-        """Регистрирует взаимодействия чанка по семейным деревьям и отмечает попадание в детекторы."""
-        particle_ids = data['particle_ID']
-        n_rows = len(particle_ids)
+        """Регистрирует взаимодействия чанка в GenealogyTracker и помещает SoA-пакет в очередь удержания."""
+        raw_pids = data['particle_ID']
+        n_rows = len(raw_pids)
         if n_rows == 0:
             return
 
-        chunk_copy: Dict[str, np.ndarray] = {key: np.array(val, copy=False) for key, val in data.items()}
-        scored_mask = self._mask_target_volumes(chunk_copy['volume_id'])
-        scored_list = scored_mask.tolist()
-        pids = np.asarray(chunk_copy['particle_ID'], dtype=np.int64).tolist()
+        pids_i64 = np.asarray(raw_pids, dtype=np.int64)
+        chunk_fields: Dict[str, np.ndarray] = {
+            field_key: np.asarray(field_val) for field_key, field_val in data.items()
+        }
+        self._tracker.register_interactions(
+            particle_ids=pids_i64,
+            volume_ids=chunk_fields['volume_id'],
+            is_target_lut=self._is_target_lut,
+            volume_to_group_lut=self._volume_to_group_lut,
+            energy_deposits=chunk_fields.get('energy_deposit'),
+        )
+        self._interaction_chunks.append(_RetainedChunk(fields=chunk_fields, particle_ids=pids_i64))
 
-        seq_id = self._next_chunk_seq
-        self._next_chunk_seq += 1
-
-        for row_idx in range(n_rows):
-            pid = pids[row_idx]
-            tree = self._get_or_create_tree(pid)
-            if scored_list[row_idx]:
-                tree.has_scored = True
-
-            entry = tree.interaction_slices.get(seq_id)
-            if entry is None:
-                tree.interaction_slices[seq_id] = (chunk_copy, [row_idx])
-            else:
-                entry[1].append(row_idx)
-
-    @staticmethod
-    def _gather_records_from_slices(
-        slice_maps: Sequence[Mapping[int, Tuple[Mapping[str, np.ndarray], List[int]]]],
+    def _drain_chunk_queue(
+        self,
+        chunk_queue: deque[_RetainedChunk],
         *,
-        sort_by_particle_id: bool = False,
+        sort_by_particle_id: bool,
+        force_finalize: bool,
     ) -> Optional[Dict[str, np.ndarray]]:
-        """Объединяет векторные срезы чанков в единый SoA-пакет в строгом хронологическом порядке."""
-        grouped: Dict[int, Tuple[Mapping[str, np.ndarray], List[int]]] = {}
-        for slice_map in slice_maps:
-            for seq_id, (chunk_ref, row_indices) in slice_map.items():
-                existing = grouped.get(seq_id)
-                if existing is None:
-                    grouped[seq_id] = (chunk_ref, list(row_indices))
-                else:
-                    existing[1].extend(row_indices)
-
-        if not grouped:
+        """
+        Извлекает из очереди удерживаемых SoA-чанков записи завершившихся зачётных семей (EMIT)
+        в хронологическом порядке, сжимая чанки с оставшимися активными ветвями до RETAIN-среза.
+        """
+        num_chunks = len(chunk_queue)
+        if num_chunks == 0:
             return None
 
-        ordered_seq_ids = sorted(grouped.keys())
-        first_chunk = grouped[ordered_seq_ids[0]][0]
-        field_names = tuple(first_chunk.keys())
+        emitted_batches: List[Dict[str, np.ndarray]] = []
+        for _ in range(num_chunks):
+            retained_chunk = chunk_queue.popleft()
+            n_rows = retained_chunk.particle_ids.shape[0]
+            emit_idx, retain_idx = self._tracker.classify_chunk_rows(
+                retained_chunk.particle_ids,
+                force_finalize=force_finalize,
+            )
 
-        if len(ordered_seq_ids) == 1:
-            chunk_ref, row_indices = grouped[ordered_seq_ids[0]]
-            idx_arr = np.asarray(row_indices, dtype=np.intp)
-            idx_arr.sort()
-            merged = {field_name: chunk_ref[field_name][idx_arr] for field_name in field_names}
+            emit_len = emit_idx.shape[0]
+            if emit_len > 0:
+                if emit_len == n_rows:
+                    emitted_batches.append(dict(retained_chunk.fields))
+                else:
+                    emitted_batches.append({
+                        field_name: field_arr[emit_idx]
+                        for field_name, field_arr in retained_chunk.fields.items()
+                    })
+
+            retain_len = retain_idx.shape[0]
+            if not force_finalize and retain_len > 0:
+                if retain_len == n_rows:
+                    chunk_queue.append(retained_chunk)
+                else:
+                    compact_fields = {
+                        field_name: field_arr[retain_idx]
+                        for field_name, field_arr in retained_chunk.fields.items()
+                    }
+                    chunk_queue.append(
+                        _RetainedChunk(
+                            fields=compact_fields,
+                            particle_ids=retained_chunk.particle_ids[retain_idx],
+                        )
+                    )
+
+        if not emitted_batches:
+            return None
+
+        if len(emitted_batches) == 1:
+            merged = emitted_batches[0]
         else:
-            per_field_parts: Dict[str, List[np.ndarray]] = {field_name: [] for field_name in field_names}
-            for seq_id in ordered_seq_ids:
-                chunk_ref, row_indices = grouped[seq_id]
-                idx_arr = np.asarray(row_indices, dtype=np.intp)
-                idx_arr.sort()
-                for field_name in field_names:
-                    per_field_parts[field_name].append(chunk_ref[field_name][idx_arr])
+            field_names = tuple(emitted_batches[0].keys())
             merged = {
-                field_name: np.concatenate(per_field_parts[field_name])
+                field_name: np.concatenate([batch[field_name] for batch in emitted_batches])
                 for field_name in field_names
             }
 
@@ -728,107 +722,67 @@ class HistoryAssemblerHandler(SensitiveVolumeHandler):
 
         return merged
 
-    def _write_trees(self, trees: Sequence[_FamilyTree]) -> None:
-        """Записывает в буфер HDF5 начальные состояния и взаимодействия зарегистрированных деревьев."""
-        scored_trees = [tree for tree in trees if tree.has_scored]
-        if not scored_trees:
-            return
-
-        if self.save_initial_states:
-            initial_states_to_write = self._gather_records_from_slices(
-                [tree.initial_slices for tree in scored_trees],
-                sort_by_particle_id=False,
-            )
-            if initial_states_to_write is not None:
-                self._write_initial_states(initial_states_to_write)
-
-        interactions_to_write = self._gather_records_from_slices(
-            [tree.interaction_slices for tree in scored_trees],
-            sort_by_particle_id=True,
-        )
-        if interactions_to_write is not None:
-            self._format_and_write_interactions(interactions_to_write)
-
     def _process_dead_particles(
         self,
         dead_ids: np.ndarray,
         pending_parent_ids: Optional[np.ndarray] = None,
     ) -> None:
         """
-        Обновляет живых участников семейных деревьев по списку dead_ids.
-        Полностью вымершие деревья без ожидающих потомков сбрасываются в HDF5 (если scored)
-        и освобождаются из памяти; при наличии потомков в pending_parent_ids дерево откладывается.
+        Обновляет статус семей по списку dead_ids и pending_parent_ids; при появлении полностью
+        завершившихся семей дренирует зачётные записи в HDF5 и освобождает слоты реестра.
         """
-        pending_set: Set[int] = (
-            set(np.asarray(pending_parent_ids, dtype=np.int64).tolist())
-            if pending_parent_ids is not None and len(pending_parent_ids) > 0
-            else set()
-        )
+        ready_count = self._tracker.mark_dead_and_pending(dead_ids, pending_parent_ids)
+        if ready_count <= 0:
+            return
 
-        candidate_trees: List[_FamilyTree] = []
-        seen_tree_ids: Set[int] = set()
+        initial_states_to_write: Optional[Dict[str, np.ndarray]] = None
+        interactions_to_write: Optional[Dict[str, np.ndarray]] = None
+        try:
+            if self.save_initial_states:
+                initial_states_to_write = self._drain_chunk_queue(
+                    self._initial_chunks,
+                    sort_by_particle_id=False,
+                    force_finalize=False,
+                )
+            interactions_to_write = self._drain_chunk_queue(
+                self._interaction_chunks,
+                sort_by_particle_id=True,
+                force_finalize=False,
+            )
+        finally:
+            self._tracker.release_ready_families()
 
-        for deferred_tree in list(self._deferred_trees):
-            tree_key = id(deferred_tree)
-            if tree_key not in seen_tree_ids:
-                seen_tree_ids.add(tree_key)
-                candidate_trees.append(deferred_tree)
-
-        if len(dead_ids) > 0:
-            dead_list = np.asarray(dead_ids, dtype=np.int64).tolist()
-            for pid in dead_list:
-                tree = self._pid_to_tree.get(pid)
-                if tree is None:
-                    continue
-                tree.alive.discard(pid)
-                if not tree.alive:
-                    tree_key = id(tree)
-                    if tree_key not in seen_tree_ids:
-                        seen_tree_ids.add(tree_key)
-                        candidate_trees.append(tree)
-
-        ready_trees: List[_FamilyTree] = []
-        for tree in candidate_trees:
-            if tree.alive:
-                self._deferred_trees.discard(tree)
-                continue
-            if pending_set and (tree.members & pending_set):
-                self._deferred_trees.add(tree)
-            else:
-                self._deferred_trees.discard(tree)
-                ready_trees.append(tree)
-
-        if ready_trees:
-            self._write_trees(ready_trees)
-            for tree in ready_trees:
-                for member_id in tree.members:
-                    self._pid_to_tree.pop(member_id, None)
+        if initial_states_to_write is not None:
+            self._write_initial_states(initial_states_to_write)
+        if interactions_to_write is not None:
+            self._format_and_write_interactions(interactions_to_write)
 
     def finalize(self) -> None:
         """
-        Принудительный сброс оставшихся в буферах семейных историй при завершении симуляции
-        и очистка внутренних накопителей; затем запись всего накопленного в буфере записи в файл.
+        Принудительно сбрасывает оставшиеся в очередях зачётные семейные истории при завершении
+        симуляции, очищает внутренний реестр и фиксирует все накопленные буферы записи в HDF5.
         """
-        remaining_trees: List[_FamilyTree] = []
-        seen_tree_ids: Set[int] = set()
+        if self._tracker.tracked_particles_count > 0:
+            if self.save_initial_states:
+                initial_states_to_write = self._drain_chunk_queue(
+                    self._initial_chunks,
+                    sort_by_particle_id=False,
+                    force_finalize=True,
+                )
+                if initial_states_to_write is not None:
+                    self._write_initial_states(initial_states_to_write)
 
-        for tree in self._pid_to_tree.values():
-            tree_key = id(tree)
-            if tree_key not in seen_tree_ids:
-                seen_tree_ids.add(tree_key)
-                remaining_trees.append(tree)
+            interactions_to_write = self._drain_chunk_queue(
+                self._interaction_chunks,
+                sort_by_particle_id=True,
+                force_finalize=True,
+            )
+            if interactions_to_write is not None:
+                self._format_and_write_interactions(interactions_to_write)
 
-        for tree in self._deferred_trees:
-            tree_key = id(tree)
-            if tree_key not in seen_tree_ids:
-                seen_tree_ids.add(tree_key)
-                remaining_trees.append(tree)
-
-        if remaining_trees:
-            self._write_trees(remaining_trees)
-
-        self._pid_to_tree.clear()
-        self._deferred_trees.clear()
+        self._initial_chunks.clear()
+        self._interaction_chunks.clear()
+        self._tracker.reset()
 
         super().finalize()
 

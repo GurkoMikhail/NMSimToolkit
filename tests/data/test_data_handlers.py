@@ -1824,8 +1824,8 @@ class TestDataHandlers(unittest.TestCase):
             'pending_parent_ids': np.array([100], dtype=ID),
         })
 
-        self.assertIn(100, handler._pid_to_tree)
-        self.assertEqual(len(handler._deferred_trees), 1)
+        self.assertTrue(handler.has_tracked_particle(100))
+        self.assertEqual(handler.deferred_families_count, 1)
 
         # Позднее вторичный рентген свинца (ID=101, parent_ID=100) регистрируется в кристалле и умирает.
         handler.process_chunk(self._make_initial_chunk([101], [100]))
@@ -1836,8 +1836,8 @@ class TestDataHandlers(unittest.TestCase):
             'pending_parent_ids': np.empty(0, dtype=ID),
         })
 
-        self.assertEqual(len(handler._pid_to_tree), 0)
-        self.assertEqual(len(handler._deferred_trees), 0)
+        self.assertEqual(handler.tracked_particles_count, 0)
+        self.assertEqual(handler.deferred_families_count, 0)
 
         handler.finalize()
 
@@ -1886,7 +1886,7 @@ class TestDataHandlers(unittest.TestCase):
 
     def test_history_assembler_unscored_family_freed_and_same_chunk_child_before_parent(self) -> None:
         """
-        1. Деревья не зарегистрированных семей полностью освобождаются из _pid_to_tree сразу после смерти.
+        1. Деревья незарегистрированных семей полностью освобождаются из реестра сразу после смерти.
         2. Порядок [потомок, родитель] внутри одного чанка INITIAL_STATES корректно связывает семью.
         """
         handler, crystal_id = self._build_history_handler(1024 * 1024)
@@ -1899,8 +1899,8 @@ class TestDataHandlers(unittest.TestCase):
             'type': ChunkType.DEAD_PARTICLES,
             'data': np.array([400, 401], dtype=ID),
         })
-        self.assertEqual(len(handler._pid_to_tree), 0)
-        self.assertEqual(len(handler._deferred_trees), 0)
+        self.assertEqual(handler.tracked_particles_count, 0)
+        self.assertEqual(handler.deferred_families_count, 0)
 
         # Потомок 301 идёт в чанке INITIAL_STATES раньше родителя 300; в кристалл попадает 301
         handler.process_chunk(self._make_initial_chunk([301, 300], [300, -1]))
@@ -1909,7 +1909,7 @@ class TestDataHandlers(unittest.TestCase):
             'type': ChunkType.DEAD_PARTICLES,
             'data': np.array([300, 301], dtype=ID),
         })
-        self.assertEqual(len(handler._pid_to_tree), 0)
+        self.assertEqual(handler.tracked_particles_count, 0)
 
         handler.finalize()
 
@@ -1943,11 +1943,11 @@ class TestDataHandlers(unittest.TestCase):
             'type': ChunkType.DEAD_PARTICLES,
             'data': np.array([500, 501], dtype=ID),
         })
-        self.assertEqual(len(handler._pid_to_tree), 0)
+        self.assertEqual(handler.tracked_particles_count, 0)
 
         # Зарегистрированная семья: родитель 100 погиб в коллиматоре, потомок 101 попал в кристалл
         handler.process_chunk(self._make_initial_chunk([100], [-1]))
-        self.assertEqual(len(handler._pid_to_tree[100].initial_slices), 0)
+        self.assertEqual(handler.retained_initial_chunks_count, 0)
         handler.process_chunk(self._make_interaction_chunk([100], [collimator_id]))
         handler.process_chunk({
             'type': ChunkType.DEAD_PARTICLES,
@@ -1956,7 +1956,7 @@ class TestDataHandlers(unittest.TestCase):
         })
 
         handler.process_chunk(self._make_initial_chunk([101], [100]))
-        self.assertEqual(len(handler._pid_to_tree[101].initial_slices), 0)
+        self.assertEqual(handler.retained_initial_chunks_count, 0)
         handler.process_chunk(self._make_interaction_chunk([101], [crystal_id]))
         handler.process_chunk({
             'type': ChunkType.DEAD_PARTICLES,

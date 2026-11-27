@@ -632,8 +632,8 @@ class TestHdf5StorageAndMetadata(unittest.TestCase):
         self.assertEqual(len(written_ops), 0)
         assembler.finalize()
         self.assertGreater(len(written_ops), 0)
-        self.assertEqual(len(assembler._pid_to_tree), 0)
-        self.assertEqual(len(assembler._deferred_trees), 0)
+        self.assertEqual(assembler.tracked_particles_count, 0)
+        self.assertEqual(assembler.deferred_families_count, 0)
 
         # Проверяем также суммирование дозы при двух вызовах DoseMapHandler.finalize()
         dose_node = DoseGridNode(name="PhantomDose", size=(20.0, 20.0, 20.0), dose_voxel_size=10.0)

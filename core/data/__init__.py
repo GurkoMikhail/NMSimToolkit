@@ -11,6 +11,7 @@ from core.data.data_handlers import (
 from core.data.data_manager import DataManager
 from core.data.dose_map_handler import DoseGridEntry, DoseMapHandler
 from core.data.distribution_loader import DistributionLoader
+from core.data.genealogy_tracker import GenealogyTracker
 from core.data.metadata_collector import (
     ProtocolMetadataProvider,
     KinematicsMetadataProvider,
@@ -32,6 +33,7 @@ __all__ = [
     'DataManager',
     'DoseGridEntry',
     'DoseMapHandler',
+    'GenealogyTracker',
     'DistributionLoader',
     'ProtocolMetadataProvider',
     'KinematicsMetadataProvider',
