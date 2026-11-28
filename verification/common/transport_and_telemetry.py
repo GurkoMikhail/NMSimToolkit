@@ -230,6 +230,60 @@ class RecordingTelemetryHandler(BaseDataHandler):
         self._dead_particle_chunks.clear()
 
 
+def resolve_compact_family_roots(
+    particle_ids: NDArray[np.integer[Any]],
+    parent_ids: NDArray[np.integer[Any]],
+) -> NDArray[np.int64]:
+    """Компактно определяет корневой particle_ID семьи для каждой частицы без плотной аллокации max_pid + 1.
+
+    Использует сортировку идентификаторов, бинарный поиск np.searchsorted и векторизованное
+    удвоение указателей (pointer jumping), обеспечивая сложность O(N log N) по числу реально
+    записанных частиц независимо от стартового смещения particle_id_start.
+
+    Args:
+        particle_ids: Одномерный массив идентификаторов частиц.
+        parent_ids: Одномерный массив идентификаторов родителей (-1 для первичных частиц).
+
+    Returns:
+        Одномерный массив int64 той же длины с идентификатором корневого предка каждой частицы.
+    """
+    pids = np.asarray(particle_ids, dtype=np.int64)
+    pars = np.asarray(parent_ids, dtype=np.int64)
+    if pids.ndim != 1 or pars.ndim != 1 or pids.shape[0] != pars.shape[0]:
+        raise ValueError(
+            "Массивы particle_ids и parent_ids должны быть одномерными и одинаковой длины: "
+            f"{pids.shape} != {pars.shape}."
+        )
+    num_particles = int(pids.size)
+    if num_particles == 0:
+        return np.empty(0, dtype=np.int64)
+
+    sort_order = np.argsort(pids)
+    sorted_pids = pids[sort_order]
+    sorted_pars = pars[sort_order]
+
+    identity_slots = np.arange(num_particles, dtype=np.int64)
+    has_parent = sorted_pars >= 0
+    found_slots = np.searchsorted(sorted_pids, sorted_pars)
+    clipped_slots = np.clip(found_slots, 0, num_particles - 1)
+    valid_parent = has_parent & (sorted_pids[clipped_slots] == sorted_pars)
+
+    parent_slots = np.where(valid_parent, clipped_slots, identity_slots)
+    root_slots = parent_slots.copy()
+    for _ in range(64):
+        next_slots = root_slots[root_slots]
+        if np.array_equal(next_slots, root_slots):
+            break
+        root_slots = next_slots
+
+    top_parents = sorted_pars[root_slots]
+    sorted_roots = np.where(top_parents >= 0, top_parents, sorted_pids[root_slots])
+
+    root_ids = np.empty(num_particles, dtype=np.int64)
+    root_ids[sort_order] = sorted_roots
+    return root_ids
+
+
 def audit_manager_telemetry_energy_balance(
     initial_states: dict[str, NDArray[Any]],
     interactions: dict[str, NDArray[Any]],
@@ -250,6 +304,9 @@ def audit_manager_telemetry_energy_balance(
       строго равна 0.0, и допустимый cutoff для нее равен 0.0 (любой ненулевой остаток — дисбаланс);
     - если частица не вылетела и не испытала фотоэффект (при stopped_by_time=False),
       допустимый cutoff возможен только в пределах 0 <= residual <= min_energy + tolerance.
+
+    Использует компактную индексацию по отсортированным идентификаторам без аллокации max_pid + 1,
+    поддерживая произвольное стартовое смещение particle_id_start после Stateful Resume.
 
     Returns:
         Кортеж (EnergyBalanceAudit, max_history_energy_imbalance).
@@ -272,50 +329,72 @@ def audit_manager_telemetry_energy_balance(
         )
         return empty_audit, 0.0
 
-    max_pid = int(np.max(init_ids))
-    parent_lookup = np.full(max_pid + 1, -1, dtype=np.int64)
-    parent_lookup[init_ids] = parent_ids
-
-    emit_energy_by_pid = np.zeros(max_pid + 1, dtype=np.float64)
-    emit_energy_by_pid[init_ids] = emit_energies
-
-    root_lookup = np.arange(max_pid + 1, dtype=np.int64)
-    for pid_val in init_ids:
-        curr_id = int(pid_val)
-        while curr_id >= 0 and parent_lookup[curr_id] >= 0:
-            curr_id = int(parent_lookup[curr_id])
-        root_lookup[pid_val] = curr_id
+    num_particles = int(init_ids.size)
+    sort_order = np.argsort(init_ids)
+    sorted_pids = init_ids[sort_order]
+    sorted_parents = parent_ids[sort_order]
+    sorted_emit_energies = emit_energies[sort_order]
+    sorted_root_ids = resolve_compact_family_roots(sorted_pids, sorted_parents)
 
     inter_pids = interactions["particle_ID"].astype(np.int64)
     inter_procs = interactions["process_id"].astype(np.int64)
     inter_edep = interactions["energy_deposit"].astype(np.float64)
-    edep_by_pid = np.bincount(inter_pids, weights=inter_edep, minlength=max_pid + 1)
 
-    had_photoelectric = np.zeros(max_pid + 1, dtype=np.bool_)
-    pe_pids = inter_pids[inter_procs == int(ProcessType.PHOTOELECTRIC)]
-    if pe_pids.size > 0:
-        had_photoelectric[pe_pids] = True
+    if inter_pids.size > 0:
+        inter_found = np.searchsorted(sorted_pids, inter_pids)
+        inter_clipped = np.clip(inter_found, 0, num_particles - 1)
+        inter_matched = (inter_found < num_particles) & (sorted_pids[inter_clipped] == inter_pids)
+        orphan_interactions = not bool(np.all(inter_matched))
+        edep_by_slot = np.bincount(
+            inter_clipped[inter_matched],
+            weights=inter_edep[inter_matched],
+            minlength=num_particles,
+        )
+        had_photoelectric = np.zeros(num_particles, dtype=np.bool_)
+        pe_mask = inter_matched & (inter_procs == int(ProcessType.PHOTOELECTRIC))
+        if np.any(pe_mask):
+            had_photoelectric[inter_clipped[pe_mask]] = True
+    else:
+        orphan_interactions = False
+        edep_by_slot = np.zeros(num_particles, dtype=np.float64)
+        had_photoelectric = np.zeros(num_particles, dtype=np.bool_)
 
-    sec_mask = parent_ids >= 0
-    sec_parents = parent_ids[sec_mask]
-    sec_emit_energies = emit_energies[sec_mask]
-    children_energy_by_pid = np.bincount(
-        sec_parents, weights=sec_emit_energies, minlength=max_pid + 1
-    )
+    sec_mask = sorted_parents >= 0
+    sec_parents = sorted_parents[sec_mask]
+    sec_emit_energies = sorted_emit_energies[sec_mask]
+    if sec_parents.size > 0:
+        par_found = np.searchsorted(sorted_pids, sec_parents)
+        par_clipped = np.clip(par_found, 0, num_particles - 1)
+        par_matched = (par_found < num_particles) & (sorted_pids[par_clipped] == sec_parents)
+        orphan_parents = not bool(np.all(par_matched))
+        children_energy_by_slot = np.bincount(
+            par_clipped[par_matched],
+            weights=sec_emit_energies[par_matched],
+            minlength=num_particles,
+        )
+    else:
+        orphan_parents = False
+        children_energy_by_slot = np.zeros(num_particles, dtype=np.float64)
 
     escaped_ids = escaped_particles["particle_ID"].astype(np.int64)
-    is_escaped = np.zeros(max_pid + 1, dtype=np.bool_)
+    is_escaped = np.zeros(num_particles, dtype=np.bool_)
     if escaped_ids.size > 0:
-        is_escaped[escaped_ids] = True
+        esc_found = np.searchsorted(sorted_pids, escaped_ids)
+        esc_clipped = np.clip(esc_found, 0, num_particles - 1)
+        esc_matched = (esc_found < num_particles) & (sorted_pids[esc_clipped] == escaped_ids)
+        orphan_escaped = not bool(np.all(esc_matched))
+        is_escaped[esc_clipped[esc_matched]] = True
+    else:
+        orphan_escaped = False
 
-    abs_tol = relative_tolerance * max(float(np.max(emit_energies)), 1.0)
-    residual_by_pid = emit_energy_by_pid - edep_by_pid - children_energy_by_pid
+    abs_tol = relative_tolerance * max(float(np.max(sorted_emit_energies)), 1.0)
+    residual_by_slot = sorted_emit_energies - edep_by_slot - children_energy_by_slot
 
     # Вылетевшая частица не может одновременно иметь фотоэффект; если у вылетевшей частицы
     # residual < -abs_tol, это нарушение сохранения энергии
-    escaped_energy_by_pid = np.where(
-        is_escaped & (~had_photoelectric) & (residual_by_pid >= -abs_tol),
-        np.maximum(residual_by_pid, 0.0),
+    escaped_energy_by_slot = np.where(
+        is_escaped & (~had_photoelectric) & (residual_by_slot >= -abs_tol),
+        np.maximum(residual_by_slot, 0.0),
         0.0,
     )
 
@@ -324,63 +403,73 @@ def audit_manager_telemetry_energy_balance(
     # - без фотоэффекта при stopped_by_time=False допустим только подпороговый остаток <= min_energy + abs_tol;
     # - без фотоэффекта при stopped_by_time=True допустим остаток живой частицы в пределах [0, emit_energy].
     max_allowed_cutoff = (
-        emit_energy_by_pid + abs_tol
+        sorted_emit_energies + abs_tol
         if stopped_by_time
-        else np.full(max_pid + 1, float(min_energy) + abs_tol, dtype=np.float64)
+        else np.full(num_particles, float(min_energy) + abs_tol, dtype=np.float64)
     )
     can_have_cutoff = (
         (~is_escaped)
         & (~had_photoelectric)
-        & (residual_by_pid >= -abs_tol)
-        & (residual_by_pid <= max_allowed_cutoff)
+        & (residual_by_slot >= -abs_tol)
+        & (residual_by_slot <= max_allowed_cutoff)
     )
-    valid_cutoff_by_pid = np.where(
+    valid_cutoff_by_slot = np.where(
         can_have_cutoff,
-        np.maximum(residual_by_pid, 0.0),
+        np.maximum(residual_by_slot, 0.0),
         0.0,
     )
 
     # Почастичный дисбаланс (необъясненный остаток энергии)
     particle_imbalance = np.abs(
-        emit_energy_by_pid[init_ids]
-        - (
-            edep_by_pid[init_ids]
-            + children_energy_by_pid[init_ids]
-            + escaped_energy_by_pid[init_ids]
-            + valid_cutoff_by_pid[init_ids]
-        )
+        sorted_emit_energies
+        - (edep_by_slot + children_energy_by_slot + escaped_energy_by_slot + valid_cutoff_by_slot)
     )
     max_particle_imbalance = float(np.max(particle_imbalance))
 
-    primary_ids = init_ids[parent_ids == -1]
+    root_found = np.searchsorted(sorted_pids, sorted_root_ids)
+    root_clipped = np.clip(root_found, 0, num_particles - 1)
+    root_matched = (root_found < num_particles) & (sorted_pids[root_clipped] == sorted_root_ids)
+    orphan_roots = not bool(np.all(root_matched))
+
     history_edep = np.bincount(
-        root_lookup[init_ids], weights=edep_by_pid[init_ids], minlength=max_pid + 1
+        root_clipped[root_matched],
+        weights=edep_by_slot[root_matched],
+        minlength=num_particles,
     )
     history_escaped = np.bincount(
-        root_lookup[init_ids], weights=escaped_energy_by_pid[init_ids], minlength=max_pid + 1
+        root_clipped[root_matched],
+        weights=escaped_energy_by_slot[root_matched],
+        minlength=num_particles,
     )
     history_cutoff = np.bincount(
-        root_lookup[init_ids],
-        weights=valid_cutoff_by_pid[init_ids],
-        minlength=max_pid + 1,
+        root_clipped[root_matched],
+        weights=valid_cutoff_by_slot[root_matched],
+        minlength=num_particles,
     )
 
-    primary_initial = emit_energy_by_pid[primary_ids]
-    primary_accounted = (
-        history_edep[primary_ids] + history_escaped[primary_ids] + history_cutoff[primary_ids]
-    )
-    max_history_imbalance = max(
-        float(np.max(np.abs(primary_initial - primary_accounted))),
-        max_particle_imbalance,
-    )
+    primary_slot_mask = sorted_parents == -1
+    if np.any(primary_slot_mask):
+        primary_initial = sorted_emit_energies[primary_slot_mask]
+        primary_accounted = (
+            history_edep[primary_slot_mask]
+            + history_escaped[primary_slot_mask]
+            + history_cutoff[primary_slot_mask]
+        )
+        max_history_imbalance = max(
+            float(np.max(np.abs(primary_initial - primary_accounted))),
+            max_particle_imbalance,
+        )
+        total_initial = float(np.sum(primary_initial))
+    else:
+        max_history_imbalance = max_particle_imbalance
+        total_initial = 0.0
 
-    total_initial = float(np.sum(primary_initial))
     total_deposited = float(np.sum(inter_edep))
-    total_escaped = float(np.sum(escaped_energy_by_pid[init_ids]))
+    total_escaped = float(np.sum(escaped_energy_by_slot))
     total_cutoff = (
         float(cutoff_energy_total)
         if cutoff_energy_total > 0.0
-        else float(np.sum(valid_cutoff_by_pid[init_ids]))
+        else float(np.sum(valid_cutoff_by_slot))
     )
 
     abs_err = abs(total_initial - (total_deposited + total_escaped + total_cutoff))
@@ -388,10 +477,17 @@ def audit_manager_telemetry_energy_balance(
     activations_match = (
         total_activations_recorded == total_secondary_emitted_count == int(np.sum(sec_mask))
     )
+    no_orphans = (
+        (not orphan_interactions)
+        and (not orphan_parents)
+        and (not orphan_escaped)
+        and (not orphan_roots)
+    )
     passed = (
         (rel_err < relative_tolerance)
         and (max_history_imbalance < abs_tol)
         and activations_match
+        and no_orphans
     )
 
     audit = EnergyBalanceAudit(
@@ -580,5 +676,6 @@ __all__ = [
     "EnergyBalanceAudit",
     "RecordingTelemetryHandler",
     "audit_manager_telemetry_energy_balance",
+    "resolve_compact_family_roots",
     "run_coupled_transport_loop",
 ]

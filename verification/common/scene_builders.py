@@ -148,7 +148,7 @@ def build_collimator_verification_scene(
     source_node = Source.from_point(
         activity=activity_val,
         energy=energy,
-        max_polar_angle=max_polar_angle,
+        max_polar_angle=Float(max_polar_angle),
         cell_jitter=jitter_span,
         half_life=Float(np.inf),
     )
@@ -174,19 +174,6 @@ def build_collimator_verification_scene(
 _SHARED_PROPAGATOR: Optional[ParticlePropagator] = None
 
 
-class QuotaBoundedSimulationManager(SimulationManager):
-    """
-    Менеджер симуляции с точным соблюдением верхней границы квоты испускаемых частиц
-    при многошаговом пополнении банка (предотвращает переполнение квоты за stop_time
-    на последнем неполном батче, см. docs/architecture_backlog.md п. 24).
-    """
-
-    def __init__(self, *args: Any, max_emitted_particles: int, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.primary_source.stop_time = Float(np.inf)
-        self.primary_source.max_particles = int(max_emitted_particles)
-
-
 def _get_shared_propagator() -> ParticlePropagator:
     """Возвращает общий экземпляр ParticlePropagator со скомпилированным Numba transport_kernel."""
     global _SHARED_PROPAGATOR
@@ -206,6 +193,8 @@ def run_collimator_simulation(
     source_offset_xy: tuple[Float | float, Float | float] = (Float(0.0), Float(0.0)),
     seed: int = 42,
     batch_capacity: Optional[int] = None,
+    enable_atomic_relaxation: bool = False,
+    photon_production_cut: Float | float = Float(1.0 * units.keV),
 ) -> SimulationRunSummary:
     """
     Запускает изолированную симуляцию прохождения излучения через коллиматор,
@@ -251,16 +240,18 @@ def run_collimator_simulation(
         solid_angle_fraction=scene_setup.source_node.channels[0].angular.solid_angle_fraction,
     )
 
-    sim_manager = QuotaBoundedSimulationManager(
+    sim_manager = SimulationManager(
         scene=scene_setup.world_volume,
         propagator=propagator,
-        stop_time=Float(1.0 * units.s),
-        particles_number=effective_batch,
+        stop_time=None,
+        particles_number=particles_number,
+        batch_capacity=effective_batch,
         min_energy=Float(1.0 * units.keV),
         buffer_capacity=buffer_cap,
         seed=seed,
         consumed_chunk_types=exit_handler.consumed_chunk_types,
-        max_emitted_particles=particles_number,
+        enable_atomic_relaxation=enable_atomic_relaxation,
+        photon_production_cut=Float(photon_production_cut),
     )
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -297,7 +288,6 @@ def run_collimator_simulation(
 __all__ = [
     "CollimatorImplementationKind",
     "CollimatorSceneSetup",
-    "QuotaBoundedSimulationManager",
     "SimulationRunSummary",
     "build_collimator_verification_scene",
     "run_collimator_simulation",

@@ -27,6 +27,10 @@ from verification.physics.exp07_macroscopic_transport_and_dosimetry import (
     Exp07MacroscopicDosimetryReport,
     run_exp07_macroscopic_transport_and_dosimetry,
 )
+from verification.physics.exp08_secondary_cascades_and_genealogy_assembly import (
+    Exp08SecondaryCascadesAndGenealogyReport,
+    run_exp08_secondary_cascades_and_genealogy_assembly,
+)
 
 __all__ = [
     "Exp01CrossSectionsReport",
@@ -36,6 +40,7 @@ __all__ = [
     "Exp05SecondarySourceReport",
     "Exp06PrimarySourcesReport",
     "Exp07MacroscopicDosimetryReport",
+    "Exp08SecondaryCascadesAndGenealogyReport",
     "run_exp01_cross_sections_and_target_sampling",
     "run_exp02_scattering_indicatrices_and_kinematics",
     "run_exp03_woodcock_and_delta_tracking",
@@ -43,4 +48,5 @@ __all__ = [
     "run_exp05_secondary_source_and_escape_peaks",
     "run_exp06_primary_sources_and_poisson_stream",
     "run_exp07_macroscopic_transport_and_dosimetry",
+    "run_exp08_secondary_cascades_and_genealogy_assembly",
 ]

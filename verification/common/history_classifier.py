@@ -1,9 +1,10 @@
 """
 Модуль детерминированной классификации историй фотонов, прошедших через коллиматор,
-на 3 физические компоненты:
+на 4 физические компоненты:
 - GEOMETRIC (0): чисто геометрическое прохождение внутри одного канала без взаимодействий;
 - SEPTAL_PENETRATION (1): прямое проникновение сквозь свинцовые септы без рассеяния;
-- COLLIMATOR_SCATTER (2): фотоны, испытавшие комптоновское или когерентное рассеяние в свинце коллиматора.
+- COLLIMATOR_SCATTER (2): первичные фотоны, испытавшие комптоновское или когерентное рассеяние в свинце коллиматора;
+- SEPTAL_FLUORESCENCE (3): вторичные кванты характеристического рентгеновского излучения, рожденные в септах (parent_ID >= 0).
 """
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from core.data.data_handlers import BaseDataHandler
-from core.other.typing_definitions import Float, Index
+from core.other.typing_definitions import Float
 from core.physics.interaction_buffers import ChunkType
+from verification.common.transport_and_telemetry import resolve_compact_family_roots
 
 
 class PhotonComponent(IntEnum):
@@ -24,6 +26,7 @@ class PhotonComponent(IntEnum):
     GEOMETRIC = 0
     SEPTAL_PENETRATION = 1
     COLLIMATOR_SCATTER = 2
+    SEPTAL_FLUORESCENCE = 3
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,7 @@ class ClassifiedExitPhotons:
     """
 
     particle_id: NDArray[np.int64]
+    parent_id: NDArray[np.int64]
     exit_x: NDArray[Float]
     exit_y: NDArray[Float]
     relative_x: NDArray[Float]
@@ -129,7 +133,8 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
     Потоковый обработчик регистрации и классификации фотонов на выходном торце коллиматора (z = z_exit).
     Перехватывает пакеты 'escaped_particles', 'initial_states' и 'interactions' из очереди SimulationManager,
     отбирает все фотоны, вышедшие через выходную апертуру коллиматора в сторону детектора,
-    и классифицирует их на 3 физические компоненты (Geometric, Septal Penetration, Collimator Scatter).
+    и классифицирует их на 4 физические компоненты (Geometric, Septal Penetration, Collimator Scatter,
+    Septal Fluorescence).
     """
 
     _z_enter_face: Float
@@ -238,8 +243,14 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
                 })
 
         elif chunk_type == ChunkType.INITIAL_STATES:
+            parent_arr = (
+                np.asarray(data["parent_ID"], dtype=np.int64).copy()
+                if "parent_ID" in data
+                else np.full(len(data["particle_ID"]), -1, dtype=np.int64)
+            )
             self._initial_chunks.append({
                 "particle_ID": np.asarray(data["particle_ID"], dtype=np.int64).copy(),
+                "parent_ID": parent_arr,
                 "emission_energy": np.asarray(data["emission_energy"], dtype=Float).copy(),
                 "pos_x": np.asarray(data["pos_x"], dtype=Float).copy(),
                 "pos_y": np.asarray(data["pos_y"], dtype=Float).copy(),
@@ -267,6 +278,7 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
             empty_i8 = np.zeros(0, dtype=np.int8)
             self._classified_result = ClassifiedExitPhotons(
                 particle_id=empty_i64,
+                parent_id=empty_i64,
                 exit_x=empty_f,
                 exit_y=empty_f,
                 relative_x=empty_f,
@@ -288,21 +300,26 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
         raw_exit_z = np.concatenate([chunk["pos_z"] for chunk in self._escaped_chunks])
 
         count_scored = len(particle_ids)
+        parent_ids = np.full(count_scored, -1, dtype=np.int64)
         birth_x = np.zeros(count_scored, dtype=Float)
         birth_y = np.zeros(count_scored, dtype=Float)
         birth_z = np.zeros(count_scored, dtype=Float)
+        root_birth_x = np.zeros(count_scored, dtype=Float)
+        root_birth_y = np.zeros(count_scored, dtype=Float)
         component = np.zeros(count_scored, dtype=np.int8)
         final_energy = np.full(count_scored, self._primary_energy, dtype=Float)
         compton_count = np.zeros(count_scored, dtype=np.int32)
         coherent_count = np.zeros(count_scored, dtype=np.int32)
 
-        # Восстановление координат рождения и начальной энергии из initial_states
+        # Восстановление координат рождения частицы, корня семьи root_id и начальной энергии из initial_states
         if self._initial_chunks:
             init_ids = np.concatenate([chunk["particle_ID"] for chunk in self._initial_chunks])
+            init_parents = np.concatenate([chunk["parent_ID"] for chunk in self._initial_chunks])
             init_energies = np.concatenate([chunk["emission_energy"] for chunk in self._initial_chunks])
             init_bx = np.concatenate([chunk["pos_x"] for chunk in self._initial_chunks])
             init_by = np.concatenate([chunk["pos_y"] for chunk in self._initial_chunks])
             init_bz = np.concatenate([chunk["pos_z"] for chunk in self._initial_chunks])
+            init_root_ids = resolve_compact_family_roots(init_ids, init_parents)
 
             sort_init = np.argsort(init_ids)
             init_ids_sorted = init_ids[sort_init]
@@ -312,10 +329,21 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
             valid_match = (len(init_ids_sorted) > 0) & (init_ids_sorted[found_pos] == particle_ids)
 
             matched_init_idx = sort_init[found_pos]
+            parent_ids = np.where(valid_match, init_parents[matched_init_idx], parent_ids)
             birth_x = np.where(valid_match, init_bx[matched_init_idx], birth_x)
             birth_y = np.where(valid_match, init_by[matched_init_idx], birth_y)
             birth_z = np.where(valid_match, init_bz[matched_init_idx], birth_z)
             final_energy = np.where(valid_match, init_energies[matched_init_idx], final_energy)
+
+            escaped_root_ids = np.where(valid_match, init_root_ids[matched_init_idx], particle_ids)
+            root_found_pos = np.searchsorted(init_ids_sorted, escaped_root_ids)
+            root_found_pos = np.clip(root_found_pos, 0, max(len(init_ids_sorted) - 1, 0))
+            valid_root_match = (len(init_ids_sorted) > 0) & (
+                init_ids_sorted[root_found_pos] == escaped_root_ids
+            )
+            matched_root_idx = sort_init[root_found_pos]
+            root_birth_x = np.where(valid_root_match, init_bx[matched_root_idx], birth_x)
+            root_birth_y = np.where(valid_root_match, init_by[matched_root_idx], birth_y)
 
         # Определение рассеянных частиц по наличию событий рассеяния в interactions
         if self._scatter_chunks:
@@ -329,20 +357,23 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
             inter_edep = np.zeros(0, dtype=Float)
             scattered_mask = np.zeros(count_scored, dtype=np.bool_)
 
+        secondary_mask = parent_ids >= 0
         unscattered_mask = ~scattered_mask
+        primary_unscattered_mask = unscattered_mask & (~secondary_mask)
+        secondary_unscattered_mask = unscattered_mask & secondary_mask
 
         # Точная проекция на плоскость выходного торца z = z_exit_face
         exit_x = raw_exit_x.copy()
         exit_y = raw_exit_y.copy()
 
-        # 1. Обработка нерассеянных частиц (unscattered_mask): Geometric vs Septal Penetration
-        if np.any(unscattered_mask):
-            birth_x_unscattered = birth_x[unscattered_mask]
-            birth_y_unscattered = birth_y[unscattered_mask]
-            birth_z_unscattered = birth_z[unscattered_mask]
-            exit_x_unscattered = raw_exit_x[unscattered_mask]
-            exit_y_unscattered = raw_exit_y[unscattered_mask]
-            exit_z_unscattered = raw_exit_z[unscattered_mask]
+        # 1. Обработка нерассеянных первичных частиц: Geometric vs Septal Penetration
+        if np.any(primary_unscattered_mask):
+            birth_x_unscattered = birth_x[primary_unscattered_mask]
+            birth_y_unscattered = birth_y[primary_unscattered_mask]
+            birth_z_unscattered = birth_z[primary_unscattered_mask]
+            exit_x_unscattered = raw_exit_x[primary_unscattered_mask]
+            exit_y_unscattered = raw_exit_y[primary_unscattered_mask]
+            exit_z_unscattered = raw_exit_z[primary_unscattered_mask]
 
             delta_z = np.maximum(exit_z_unscattered - birth_z_unscattered, 1e-12)
             ratio_enter = (self._z_enter_face - birth_z_unscattered) / delta_z
@@ -353,8 +384,8 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
             exit_plane_x = birth_x_unscattered + ratio_exit * (exit_x_unscattered - birth_x_unscattered)
             exit_plane_y = birth_y_unscattered + ratio_exit * (exit_y_unscattered - birth_y_unscattered)
 
-            exit_x[unscattered_mask] = exit_plane_x
-            exit_y[unscattered_mask] = exit_plane_y
+            exit_x[primary_unscattered_mask] = exit_plane_x
+            exit_y[primary_unscattered_mask] = exit_plane_y
 
             in_hole_enter, cell_x_enter, cell_y_enter, sub_enter = locate_hexagonal_cell_and_hole(
                 enter_plane_x, enter_plane_y, self._hole_diameter, self._septa
@@ -376,7 +407,20 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
                 np.int8(PhotonComponent.GEOMETRIC),
                 np.int8(PhotonComponent.SEPTAL_PENETRATION),
             )
-            component[unscattered_mask] = unscattered_components
+            component[primary_unscattered_mask] = unscattered_components
+
+        # 1b. Проекция нерассеянных вторичных квантов флуоресценции на выходной торец z_exit_face
+        if np.any(secondary_unscattered_mask):
+            birth_x_sec = birth_x[secondary_unscattered_mask]
+            birth_y_sec = birth_y[secondary_unscattered_mask]
+            birth_z_sec = birth_z[secondary_unscattered_mask]
+            exit_x_sec = raw_exit_x[secondary_unscattered_mask]
+            exit_y_sec = raw_exit_y[secondary_unscattered_mask]
+            exit_z_sec = raw_exit_z[secondary_unscattered_mask]
+            delta_z_sec = np.maximum(exit_z_sec - birth_z_sec, 1e-12)
+            ratio_exit_sec = (self._z_exit_face - birth_z_sec) / delta_z_sec
+            exit_x[secondary_unscattered_mask] = birth_x_sec + ratio_exit_sec * (exit_x_sec - birth_x_sec)
+            exit_y[secondary_unscattered_mask] = birth_y_sec + ratio_exit_sec * (exit_y_sec - birth_y_sec)
 
         # 2. Обработка рассеянных в коллиматоре частиц (scattered_mask)
         if np.any(scattered_mask):
@@ -409,14 +453,19 @@ class CollimatorExitPlaneHandler(BaseDataHandler):
                 compton_count[scattered_mask] = compton_accum
                 coherent_count[scattered_mask] = coherent_accum
 
-        # Координаты относительно точки рождения источника (для shift-invariant PSF)
-        relative_x = exit_x - birth_x
-        relative_y = exit_y - birth_y
+        # 3. Все вышедшие вторичные фотоны (parent_ID >= 0) относятся к септальной флуоресценции
+        if np.any(secondary_mask):
+            component[secondary_mask] = np.int8(PhotonComponent.SEPTAL_FLUORESCENCE)
+
+        # Координаты относительно точки рождения первичного предка семьи (для shift-invariant PSF)
+        relative_x = exit_x - root_birth_x
+        relative_y = exit_y - root_birth_y
         radial_distance = np.hypot(relative_x, relative_y)
         azimuthal_angle = np.mod(np.arctan2(relative_y, relative_x), 2.0 * np.pi)
 
         self._classified_result = ClassifiedExitPhotons(
             particle_id=particle_ids,
+            parent_id=parent_ids,
             exit_x=exit_x,
             exit_y=exit_y,
             relative_x=relative_x,

@@ -11,6 +11,7 @@ import platform
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import hepunits as units
@@ -73,6 +74,30 @@ from verification.physics.exp07_macroscopic_transport_and_dosimetry import (
     Exp07MacroscopicDosimetryReport,
     run_exp07_macroscopic_transport_and_dosimetry,
 )
+from verification.physics.exp08_secondary_cascades_and_genealogy_assembly import (
+    Exp08SecondaryCascadesAndGenealogyReport,
+    run_exp08_secondary_cascades_and_genealogy_assembly,
+)
+
+COLLIMATOR_EXPERIMENT_CODES: tuple[str, ...] = (
+    "exp01",
+    "exp02",
+    "exp03",
+    "exp04",
+    "exp05",
+    "exp06",
+)
+
+PHYSICS_EXPERIMENT_CODES: tuple[str, ...] = (
+    "exp01",
+    "exp02",
+    "exp03",
+    "exp04",
+    "exp05",
+    "exp06",
+    "exp07",
+    "exp08",
+)
 
 _KERNEL_DATA_RELATIVE_PATHS: tuple[str, ...] = (
     "tables/NIST XCOM Elements MAC.h5",
@@ -95,7 +120,7 @@ def _compute_file_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def _collect_run_provenance(quick: bool, elapsed_seconds: float) -> dict[str, Any]:
+def _collect_run_provenance(quick: bool, elapsed_duration: float) -> dict[str, Any]:
     """Собирает паспорт происхождения прогона (git SHA, UTC-время, версии библиотек и SHA-256 таблиц ядра)."""
     repo_root_path = Path(_REPO_ROOT)
     git_proc = subprocess.run(
@@ -128,7 +153,7 @@ def _collect_run_provenance(quick: bool, elapsed_seconds: float) -> dict[str, An
         "numpy_version": str(np.__version__),
         "numba_version": str(numba.__version__),
         "data_hashes_sha256": data_hashes,
-        "elapsed_seconds": round(float(elapsed_seconds), 4),
+        "elapsed_seconds": round(float(elapsed_duration), 4),
     }
 
 
@@ -136,16 +161,50 @@ def _save_dataclass_report(
     report: Any,
     json_path: Path,
     quick: bool,
-    elapsed_seconds: float,
+    elapsed_duration: float,
 ) -> dict[str, Any]:
     """Сохраняет dataclass-отчет эксперимента в JSON с добавлением блока паспорта прогона provenance."""
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    provenance = _collect_run_provenance(quick=quick, elapsed_seconds=elapsed_seconds)
-    payload = asdict(report)
-    payload["provenance"] = provenance
+    provenance = _collect_run_provenance(quick=quick, elapsed_duration=elapsed_duration)
+    if isinstance(report, list):
+        payload: dict[str, Any] = {
+            "results": [asdict(item) for item in report],
+            "provenance": provenance,
+        }
+    else:
+        payload = asdict(report)
+        payload["provenance"] = provenance
     with json_path.open("w", encoding="utf-8") as json_file:
         json.dump(payload, json_file, indent=2, ensure_ascii=False)
     return provenance
+
+
+def _dict_to_namespace(value: Any) -> Any:
+    """Рекурсивно преобразует словари JSON в SimpleNamespace для чтения кэшированных отчетов."""
+    if isinstance(value, dict):
+        return SimpleNamespace(**{key: _dict_to_namespace(sub_val) for key, sub_val in value.items()})
+    if isinstance(value, list):
+        return [_dict_to_namespace(item) for item in value]
+    return value
+
+
+def _load_cached_report(json_path: Path, expect_list: bool = False) -> tuple[Any, float | None]:
+    """Подгружает существующий JSON-отчет при частичном запуске для сохранения полноты SUMMARY_REPORT.md."""
+    if not json_path.is_file():
+        return None, None
+    raw_data = json.loads(json_path.read_text(encoding="utf-8"))
+    elapsed_val: float | None = None
+    if isinstance(raw_data, dict) and isinstance(raw_data.get("provenance"), dict):
+        raw_elapsed = raw_data["provenance"].get("elapsed_seconds")
+        if isinstance(raw_elapsed, (int, float)):
+            elapsed_val = float(raw_elapsed)
+    if expect_list:
+        items = raw_data["results"] if isinstance(raw_data, dict) and "results" in raw_data else raw_data
+        return (_dict_to_namespace(items) if isinstance(items, list) else None), elapsed_val
+    if isinstance(raw_data, dict):
+        filtered = {key: val for key, val in raw_data.items() if key != "provenance"}
+        return _dict_to_namespace(filtered), elapsed_val
+    return None, None
 
 
 def _write_collimators_master_summary(
@@ -157,22 +216,63 @@ def _write_collimators_master_summary(
     exp05_results: list[SpeedBenchmarkRecord] | None,
     exp06_results: list[NemaDetectorHeadComparisonResult] | None,
     total_wall_time: float,
+    quick: bool = False,
+    experiment_elapsed_times: dict[str, float] | None = None,
+    run_provenance: dict[str, Any] | None = None,
 ) -> Path:
     """Формирует сводный аналитический отчет SUMMARY_REPORT.md по верификации коллиматоров."""
     summary_path = output_dir / "SUMMARY_REPORT.md"
+    provenance = (
+        run_provenance
+        if run_provenance is not None
+        else _collect_run_provenance(quick=quick, elapsed_duration=total_wall_time)
+    )
+    elapsed_map = experiment_elapsed_times if experiment_elapsed_times is not None else {}
+
     lines: list[str] = [
         "# Сводный отчет верификации параллельных коллиматоров и детекторной головки GE Discovery: `Parametric` vs `Direct` vs Паспорт NEMA NU-1",
         "",
-        f"Общее время выполнения пакета верификации: **{total_wall_time:.2f} с**.",
+        "## Паспорт происхождения прогона (`Provenance`)",
         "",
-        "## Обзор архитектуры верификационного стенда",
-        "- **Эталонная модель (`ParametricParallelCollimator`):** дельта-трекинг Вудкока с вызовом JIT `@cfunc` на каждом виртуальном шаге в мажорантной среде (`Pb`).",
-        "- **Тестируемая модель (`DirectParallelCollimator`):** аналитический RayCasting (`_hex_prism_intersect` по ячейкам Вороного `PeriodicHexPrism`) в составе однопроходного алгоритма художника (`_trace_single_ray`).",
-        "- **Два независимых уровня верификации:**",
-        "  1. **Изолированный коллиматор (Эксперименты 1–5):** регистрация на выходном торце коллиматора в вакууме без детектора, строгая декомпозиция на 3 физические компоненты (`GEOMETRIC`, `SEPTAL_PENETRATION`, `COLLIMATOR_SCATTER`) и сверка с аналитической теорией Хола Ангера;",
-        "  2. **Сквозная детекторная головка GE Discovery NM/CT 670 (Эксперимент 6):** полный Монте-Карло транспорт через свинцовый кожух (`Pb`), коллиматор, кристалл $\\text{NaI(Tl)}$ толщиной $3/8''$ ($9.5\\text{ мм}$, `Sodium Iodide`) и боросиликатный световод толщиной $76\\text{ мм}$ (`Glass, Borosilicate (Pyrex)`) с моделированием энергетического и пространственного отклика ФЭУ Ангера и прямой сверкой с официальным паспортом GE Healthcare по стандарту **NEMA NU-1**.",
+        f"- **Git SHA коммита:** `{provenance['git_sha']}`",
+        f"- **Время генерации (UTC):** `{provenance['timestamp_utc']}`",
+        f"- **Режим верификации (`quick_mode`):** `{provenance['quick_mode']}` ({'Экспресс-прогон' if provenance['quick_mode'] else 'Полный публикационный прогон'})",
+        f"- **Версии окружения:** Python `{provenance['python_version']}`, NumPy `{provenance['numpy_version']}`, Numba `{provenance['numba_version']}`",
+        f"- **Общее время выполнения пакета:** **{total_wall_time:.2f} с**",
         "",
+        "### Контрольные суммы SHA-256 физических таблиц и параметризаций ядра",
+        "",
+        "| Файл физической базы данных / параметризации ядра | SHA-256 |",
+        "| :--- | :--- |",
     ]
+    for data_file_key, sha_val in provenance["data_hashes_sha256"].items():
+        lines.append(f"| `{data_file_key}` | `{sha_val}` |")
+    lines.append("")
+
+    if elapsed_map:
+        lines.extend(
+            [
+                "### Время выполнения экспериментов с паспортом `provenance`",
+                "",
+                "| Эксперимент | Время выполнения, с |",
+                "| :--- | :---: |",
+            ]
+        )
+        for exp_key, experiment_duration in elapsed_map.items():
+            lines.append(f"| **{exp_key.upper()}** | `{experiment_duration:.2f}` |")
+        lines.append("")
+
+    lines.extend(
+        [
+            "## Обзор архитектуры верификационного стенда",
+            "- **Эталонная модель (`ParametricParallelCollimator`):** дельта-трекинг Вудкока с вызовом JIT `@cfunc` на каждом виртуальном шаге в мажорантной среде (`Pb`).",
+            "- **Тестируемая модель (`DirectParallelCollimator`):** аналитический RayCasting (`_hex_prism_intersect` по ячейкам Вороного `PeriodicHexPrism`) в составе однопроходного алгоритма художника (`_trace_single_ray`).",
+            "- **Два независимых уровня верификации:**",
+            "  1. **Изолированный коллиматор (Эксперименты 1–5):** регистрация на выходном торце коллиматора в вакууме без детектора, строгая декомпозиция на 4 физические компоненты (`GEOMETRIC`, `SEPTAL_PENETRATION`, `COLLIMATOR_SCATTER`, `SEPTAL_FLUORESCENCE`) и сверка с аналитической теорией Хола Ангера;",
+            "  2. **Сквозная детекторная головка GE Discovery NM/CT 670 (Эксперимент 6):** полный Монте-Карло транспорт со включенной атомной релаксацией `ENDF/B-VIII.0 EADL` через свинцовый кожух (`Pb`), коллиматор, кристалл $\\text{NaI(Tl)}$ толщиной $3/8''$ ($9.5\\text{ мм}$, `Sodium Iodide`) и боросиликатный световод толщиной $76\\text{ мм}$ (`Glass, Borosilicate (Pyrex)`) с посемейной реконструкцией вспышек Ангера по `root_id` и прямой сверкой с официальным паспортом GE Healthcare по стандарту **NEMA NU-1**.",
+            "",
+        ]
+    )
 
     if exp01_results is not None:
         lines.extend(
@@ -329,8 +429,8 @@ def _write_collimators_master_summary(
                 "---",
                 "## Эксперимент 6: Сквозная (End-to-End) Монте-Карло верификация полной детекторной головки GE Discovery NM/CT 670 по стандарту NEMA NU-1",
                 "",
-                "| Коллиматор (Нуклид) | Паспорт GE $\\text{FWHM}_{\\text{sys}}$, мм | MC $\\text{FWHM}_{\\text{sys}}$ `Param` / `Direct`, мм ($\\Delta\\%$) | Паспорт GE $\\text{FWTM}_{\\text{sys}}$, мм | MC $\\text{FWTM}_{\\text{sys}}$ `Param` / `Direct`, мм | Паспорт GE $S_{\\text{sys}}$, имп./с/МБк | MC $S_{\\text{sys}}$ `Param` / `Direct`, имп./с/МБк ($\\Delta\\%$) | Доля фотопика в $\\text{NaI}$, % | Средний DOI, мм | Обратное рас. Pyrex, % | Статус |",
-                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+                "| Коллиматор (Нуклид) | Паспорт GE $\\text{FWHM}_{\\text{sys}}$, мм | MC $\\text{FWHM}_{\\text{sys}}$ `Param` / `Direct`, мм ($\\Delta\\%$) | Паспорт GE $\\text{FWTM}_{\\text{sys}}$, мм | MC $\\text{FWTM}_{\\text{sys}}$ `Param` / `Direct`, мм | Паспорт GE $S_{\\text{sys}}$, имп./с/МБк | MC $S_{\\text{sys}}$ `Param` / `Direct`, имп./с/МБк ($\\Delta\\%$) | Доля фотопика в $\\text{NaI}$, % | Септ. рентген Pb в $\\text{NaI}$, % | Средний DOI, мм | Обратное рас. Pyrex, % | Статус |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
         for head_item in exp06_results:
@@ -343,6 +443,7 @@ def _write_collimators_master_summary(
                 f"**{head_item.passport_activity_sensitivity:.1f}** | "
                 f"{param_head.system_activity_sensitivity:.1f} / **{direct_head.system_activity_sensitivity:.1f}** (`{head_item.sensitivity_rel_error_vs_passport_direct * 100.0:+.2f}%`) | "
                 f"{direct_head.photopeak_fraction_in_crystal * 100.0:.1f}% | "
+                f"{direct_head.septal_fluorescence_fraction_in_crystal * 100.0:.2f}% | "
                 f"{direct_head.mean_interaction_depth:.2f} | "
                 f"{direct_head.pyrex_backscatter_fraction_in_crystal * 100.0:.2f}% | "
                 f"**{'PASS' if head_item.passed else 'FAIL'}** |"
@@ -362,24 +463,25 @@ def _write_physics_master_summary(
     exp05_report: Exp05SecondarySourceReport | None,
     exp06_report: Exp06PrimarySourcesReport | None,
     exp07_report: Exp07MacroscopicDosimetryReport | None,
+    exp08_report: Exp08SecondaryCascadesAndGenealogyReport | None,
     total_wall_time: float,
     quick: bool = False,
     experiment_elapsed_times: dict[str, float] | None = None,
     run_provenance: dict[str, Any] | None = None,
 ) -> Path:
-    """Формирует сводный публикационный отчет SUMMARY_REPORT.md по всем 7 экспериментам физического ядра."""
+    """Формирует сводный публикационный отчет SUMMARY_REPORT.md по всем 8 экспериментам физического ядра."""
     summary_path = output_dir / "SUMMARY_REPORT.md"
     provenance = (
         run_provenance
         if run_provenance is not None
-        else _collect_run_provenance(quick=quick, elapsed_seconds=total_wall_time)
+        else _collect_run_provenance(quick=quick, elapsed_duration=total_wall_time)
     )
     elapsed_map = experiment_elapsed_times if experiment_elapsed_times is not None else {}
 
     lines: list[str] = [
-        "# Сводный отчет комплексной верификации физического ядра `NMSimToolkit` (`EXP-01` – `EXP-07`)",
+        "# Сводный отчет комплексной верификации физического ядра `NMSimToolkit` (`EXP-01` – `EXP-08`)",
         "",
-        "> **Автоматически сгенерированный документ.** Все численные значения, статистические метрики и статусы извлечены напрямую из структурированных отчетов `Exp01`–`Exp07` без ручного редактирования.",
+        "> **Автоматически сгенерированный документ.** Все численные значения, статистические метрики и статусы извлечены напрямую из структурированных отчетов `Exp01`–`Exp08` без ручного редактирования.",
         "",
         "## 1. Паспорт происхождения прогона (`Provenance`)",
         "",
@@ -401,20 +503,20 @@ def _write_physics_master_summary(
     if elapsed_map:
         lines.extend(
             [
-                "### Время выполнения по экспериментам",
+                "### Время выполнения экспериментов с паспортом `provenance`",
                 "",
                 "| Эксперимент | Время выполнения, с |",
                 "| :--- | :---: |",
             ]
         )
-        for exp_key, exp_sec in elapsed_map.items():
-            lines.append(f"| **{exp_key.upper()}** | `{exp_sec:.2f}` |")
+        for exp_key, experiment_duration in elapsed_map.items():
+            lines.append(f"| **{exp_key.upper()}** | `{experiment_duration:.2f}` |")
         lines.append("")
 
     lines.extend(
         [
             "---",
-            "## 2. Сводная таблица статусов 7 экспериментов",
+            "## 2. Сводная таблица статусов 8 экспериментов",
             "",
             "| ID | Эксперимент | Ключевая метрика точности | Время, с | Статус |",
             "| :--- | :--- | :--- | :---: | :---: |",
@@ -479,6 +581,15 @@ def _write_physics_master_summary(
             f"Dose parity: `{exp07_report.dose_parity_metrics.total_energy_rel_diff:.2e}` | "
             f"{t_str} | **{'PASS' if exp07_report.passed else 'FAIL'}** |"
         )
+    if exp08_report is not None:
+        t_str = f"`{elapsed_map['exp08']:.2f}`" if "exp08" in elapsed_map else "—"
+        lines.append(
+            f"| **EXP-08** | Глубокие каскады EADL ($K\\to L\\to M$), графовый паритет `GenealogyTracker` и рентген коллиматора `LEHR` | "
+            f"$G_K(z)$ pooled $\\chi^2/\\text{{ndf}}$: `{exp08_report.pooled_multiplicity_reduced_chi2:.2f}`, "
+            f"Krause dev: `{exp08_report.max_krause_normalized_deviation:.2f}`, "
+            f"Genealogy $\\Delta$: `{exp08_report.total_genealogy_mismatches}` (`0 ULP`) | "
+            f"{t_str} | **{'PASS' if exp08_report.passed else 'FAIL'}** |"
+        )
     lines.append("")
 
     lines.extend(
@@ -515,6 +626,9 @@ def _write_physics_master_summary(
             "| **07** | Факторы накопления поглощенной энергии $B_{\\text{en}}(\\mu r)$ в воде (0.500 МэВ) | **A / B** | Стандарт **ANSI/ANS-6.4.3-1991** + аналитическая поправка $\\sinh(\\Delta)/\\Delta$ на толщину слоя |",
             "| **07** | Однократное аналитическое альбедо $A_N^{(1)}$ и полное альбедо с $K$-флуоресценцией $\\text{Pb}$ | **B / C** | Квадратура Гаусса–Лежандра первого столкновения + аналитический интеграл выхода $K$-рентгена $\\text{Pb}$ |",
             "| **07** | Паритет `DoseMapHandler` на повернутой 3D-сетке, пересчет в Гр и энергобаланс | **C** | Независимая матрица Эйлера, конвертация МэВ $\\to$ Гр и баланс $E_0 = E_{\\text{dep}} + E_{\\text{esc}} + E_{\\text{cut}}$ |",
+            "| **08** | Выходы $\\omega_{L3}, \\nu_{L1}, \\nu_{L2}$ с усилением Костера–Кронига и полином $G_K(z)$ ($\\text{I}, \\text{W}, \\text{Pb}$) | **A / B** | Таблицы Krause (1979) JPCRD 8, 307 Table 3 + точная производящая функция $G_K(z)$ на ациклическом графе EADL |",
+            "| **08** | Паритет `GenealogyTracker` + `HistoryAssemblerHandler` (4 поколения) и `Stateful Resume` | **C / D** | Стресс-сверка с постфактум-оракулом `DirectStreamHandler` (`0` расхождений, `0 ULP`) и `inspect_resume_state` |",
+            "| **08** | Септальная $K/L$-флуоресценция коллиматора `LEHR` в кристалле $\\text{NaI(Tl)}$ | **B / C / D** | Пороговый закон $80\\text{ кэВ} < E_K(\\text{Pb}) \\implies 0$, паритет `Direct` vs `Parametric` и сборка по `root_id` |",
             "",
         ]
     )
@@ -858,10 +972,58 @@ def _write_physics_master_summary(
             ]
         )
 
+    if exp08_report is not None:
+        go = exp08_report.genealogy_oracle_parity
+        pi = exp08_report.pipeline_invariance
+        sf = exp08_report.septal_fluorescence_crosstalk
+        lines.extend(
+            [
+                "---",
+                "## 11. Эксперимент 8: Глубокие каскады EADL ($K\\to L\\to M$), паритет `GenealogyTracker` и септальный рентген коллиматора `LEHR`",
+                "",
+                "### 11.1. Выходы $L$-подоболочек с усилением Костера–Кронига и производящая функция $G_K(z)$ (Типы A / B / C)",
+                "",
+                f"- **Максимальное нормированное отклонение от справочных таблиц Krause (1979) Table 3**: `{exp08_report.max_krause_normalized_deviation:.3f}`.",
+                f"- **Приведенный $\\chi^2/\\text{{ndf}}$ мультифотонной множественности $P(N_\\gamma = 0, 1, 2, \\ge 3)$ против $G_K(z)$**: объединенный по ансамблю $\\text{{I + W + Pb}}$ (`ndf = 8`) = **`{exp08_report.pooled_multiplicity_reduced_chi2:.3f}`** ($\\le 1.8$), макс. по отдельному элементу = `{exp08_report.max_multiplicity_reduced_chi2:.3f}` ($p \\ge 0.005$).",
+                f"- **Пособытийный дисбаланс энергии каскадов**: `{exp08_report.max_cascade_energy_imbalance:.2e}` МэВ; **нарушений причинности времени ($t_{{\\text{{act}}}} \\le t_K \\le t_L \\le t_M$)**: `{exp08_report.total_causality_violations}`.",
+                "",
+                "| Элемент ($Z$) | Наблюдаемая величина | MC (ядро) | EADL2017 (Тип B) | $|Z|$ vs EADL | Krause 1979 (Тип A) | Систем. сдвиг EADL − Krause | Норм. откл. | Статус |",
+                "| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for kr_item in exp08_report.krause_l_shell_benchmarks:
+            lines.append(
+                f"| **{kr_item.element_symbol}** ({kr_item.atomic_z}) | `{kr_item.observable_name}` | "
+                f"`{kr_item.mc_value:.5f}` | `{kr_item.eadl_table_value:.5f}` | `{kr_item.mc_vs_eadl_z_score:.2f}` | "
+                f"**{kr_item.krause_1979_value:.3f}** | `{kr_item.eadl_vs_krause_systematic_diff:+.4f}` | "
+                f"`{kr_item.normalized_deviation:.2f}` | **{'PASS' if kr_item.passed else 'FAIL'}** |"
+            )
+
+        lines.extend(
+            [
+                "",
+                "### 11.2. Графовый оракул-паритет `HistoryAssemblerHandler` (4 поколения) и инвариантность конвейера HDF5 (Типы C / D)",
+                "",
+                f"- **Гетерогенная 4-поколенная сцена (`batch_capacity=64, buffer_capacity=256, buffer_size=8192`)**: первичных историй `{go.total_emitted_primaries:,}`, доля фоновых семей `{go.background_family_fraction * 100.0:.2f}%`, зачетных семей `{go.qualified_families_count:,}`, макс. глубина поколения **`{go.max_generation_depth}`**.",
+                f"- **Поколения (Оракул `DirectStream` vs `HistoryAssembler`)**: `{go.oracle_counts_by_generation}` vs `{go.assembler_counts_by_generation}` (сохранено бесстолкновительных вторичных листьев: `{go.escaped_uncollided_leaves_saved}`).",
+                f"- **Строгий допуск `0` расхождений**: разница множеств `particle_ID` = `{go.particle_id_set_mismatches}`, сирот `parent_ID` = `{go.orphan_parent_count}`, потерянных листьев = `{go.missing_escaped_leaves_count}`, ошибок маршрутизации `World / Detector_1 / Detector_2` = `{go.routing_mismatches_count}`, макс. невязка энергии/времени = `{go.max_energy_ulp_diff}` / `{go.max_time_ulp_diff}` ULP, остаток в трекере после `finalize()` = `{go.tracker_residual_after_finalize}`.",
+                f"- **Инвариантность конвейера HDF5**: дробление чанков (`192/4КБ` vs `16384/3МБ`) $\\Delta = {pi.chunk_split_id_mismatches + pi.chunk_split_interaction_mismatches}$ (`{pi.chunk_split_max_ulp_diff}` ULP); двухэтапный `Stateful Resume` (`start_pid={pi.resume_stage2_start_pid}`) $\\Delta = {pi.resume_id_mismatches + pi.resume_interaction_mismatches}$ (`{pi.resume_max_ulp_diff}` ULP); `save_initial_states=False` $\\Delta = {pi.no_init_states_interaction_mismatches}$; совпадения $N_{{\\det}}=2$ (`{pi.coincidence_families_saved}` семей) $\\Delta = {pi.coincidence_oracle_mismatches}$; ложных срабатываний на упругом Рэлее ($\\Delta E = 0$) = `{pi.rayleigh_zero_edep_false_positives}`.",
+                "",
+                "### 11.3. Септальная флуоресценция свинцового коллиматора `LEHR` в кристалле $\\text{NaI(Tl)}$ (Типы B / C / D)",
+                "",
+                f"- **Пороговый закон ниже $K$-края свинца ($E_0 = {sf.subthreshold_incident_energy * 1000.0:.1f}\\text{{ кэВ}} < 88.005\\text{{ кэВ}}$)**: зарегистрировано квантов $\\text{{Pb }} K$ = **`{sf.subthreshold_pb_k_photons_count}`** (при `{sf.subthreshold_pb_l_photons_count}` разрешенных квантах $L$-серии).",
+                f"- **Выходной торец коллиматора (`PhotonComponent.SEPTAL_FLUORESCENCE`)**: `Direct` = `{sf.exit_plane_septal_fluorescence_direct}`, `Parametric` = `{sf.exit_plane_septal_fluorescence_parametric}` ($|Z| = {sf.exit_plane_septal_fluorescence_z_score:.2f}$).",
+                f"- **Причинная декомпозиция вспышек в кристалле $\\text{{NaI(Tl)}}$ при $140.5\\text{{ кэВ}}$ (`Direct`, `{sf.crystal_families_direct:,}` семей)**: первичный пучок `{sf.primary_component_fraction * 100.0:.2f}%`, рассеяние в коллиматоре `{sf.septal_scatter_fraction * 100.0:.2f}%`, септальная флуоресценция $\\text{{Pb }} K$ `{sf.septal_pb_k_fluorescence_fraction * 100.0:.2f}%` (включая `{sf.three_gen_pb_k_iodine_escape_count}` событий 3-поколенного каскада $\\text{{Pb }} K \\to \\text{{I }} K\\text{{-escape}}$).",
+                f"- **Восстановление фотопика сборкой по `root_id`**: отношение числа импульсов в пике полного поглощения `Family / Per-Particle` = **`{sf.family_vs_particle_photopeak_ratio:.3f}x`**.",
+                f"- **Паритет `Direct` vs `Parametric` в кристалле**: фотопик $|Z| = {sf.direct_vs_parametric_photopeak_z_score:.2f}$, септальная флуоресценция $|Z| = {sf.direct_vs_parametric_septal_fluor_z_score:.2f}$, септальное рассеяние $|Z| = {sf.direct_vs_parametric_scatter_z_score:.2f}$.",
+                "",
+            ]
+        )
+
     lines.extend(
         [
             "---",
-            "## 11. Физическая модель против реальности: документированные приближения и границы применимости",
+            "## 12. Физическая модель против реальности: документированные приближения и границы применимости",
             "",
             "| Физический процесс / Аспект модели | Реализация в ядре `NMSimToolkit` | Строгая физическая реальность | Область применимости и количественное влияние на задачи ОФЭКТ/ПЭТ |",
             "| :--- | :--- | :--- | :--- |",
@@ -883,51 +1045,141 @@ def _run_collimators_domain(
     selected: set[str],
     quick: bool,
     output_dir: Path,
-) -> Path:
-    """Запускает выбранные эксперименты домена коллиматоров и формирует SUMMARY_REPORT.md."""
+) -> tuple[Path, bool]:
+    """Запускает выбранные эксперименты домена коллиматоров, обогащает JSON provenance и формирует SUMMARY_REPORT.md."""
     run_all = "all" in selected
     output_dir.mkdir(parents=True, exist_ok=True)
     start_wall = time.perf_counter()
+    experiment_elapsed_times: dict[str, float] = {}
+    domain_passed = True
 
-    exp01_res: list[CollimatorRayAuditMetrics] | None = None
-    exp02_res: list[CollimatorPsfExperimentResult] | None = None
-    exp03_res: AngerCurveExperimentResult | None = None
-    exp04_res: list[SeptalStarCaseResult] | None = None
-    exp05_res: list[SpeedBenchmarkRecord] | None = None
-    exp06_res: list[NemaDetectorHeadComparisonResult] | None = None
+    exp01_res: Any = None
+    exp02_res: Any = None
+    exp03_res: Any = None
+    exp04_res: Any = None
+    exp05_res: Any = None
+    exp06_res: Any = None
 
     if run_all or "exp01" in selected:
         print("[Collimators 1/6] Запуск Эксперимента 1: Детерминированный аудит геометрии и оптической толщины...")
+        exp_start = time.perf_counter()
         exp01_res = run_exp01_ray_optical_depth(output_dir=output_dir)
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp01"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp01_res,
+            json_path=output_dir / "exp01_ray_optical_depth.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and all(item.passed for item in exp01_res)
+    else:
+        exp01_res, cached_t = _load_cached_report(output_dir / "exp01_ray_optical_depth.json", expect_list=True)
+        if cached_t is not None:
+            experiment_elapsed_times["exp01"] = cached_t
 
     if run_all or "exp02" in selected:
         particles_exp02 = 600_000 if quick else 5_000_000
         print(f"[Collimators 2/6] Запуск Эксперимента 2: Покомпонентная PSF на серии GE ({particles_exp02:,} историй)...")
+        exp_start = time.perf_counter()
         exp02_res = run_exp02_psf_ge_series(output_dir=output_dir, num_particles=particles_exp02)
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp02"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp02_res,
+            json_path=output_dir / "exp02_psf_ge_series.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and all(item.passed for item in exp02_res)
+    else:
+        exp02_res, cached_t = _load_cached_report(output_dir / "exp02_psf_ge_series.json", expect_list=True)
+        if cached_t is not None:
+            experiment_elapsed_times["exp02"] = cached_t
 
     if run_all or "exp03" in selected:
         particles_exp03 = 300_000 if quick else 1_500_000
         print(f"[Collimators 3/6] Запуск Эксперимента 3: Кривые разрешения и чувствительности Ангера от Z ({particles_exp03:,} историй)...")
+        exp_start = time.perf_counter()
         exp03_res = run_exp03_anger_distance_curve(
             output_dir=output_dir, num_particles_per_point=particles_exp03
         )
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp03"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp03_res,
+            json_path=output_dir / "exp03_anger_distance_curve.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and exp03_res.passed
+    else:
+        exp03_res, cached_t = _load_cached_report(output_dir / "exp03_anger_distance_curve.json", expect_list=False)
+        if cached_t is not None:
+            experiment_elapsed_times["exp03"] = cached_t
 
     if run_all or "exp04" in selected:
         particles_exp04 = 350_000 if quick else 2_500_000
         print(f"[Collimators 4/6] Запуск Эксперимента 4: Стресс-тест септального пробоя I-131 ({particles_exp04:,} историй)...")
+        exp_start = time.perf_counter()
         exp04_res = run_exp04_septal_star_stress(output_dir=output_dir, num_particles=particles_exp04)
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp04"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp04_res,
+            json_path=output_dir / "exp04_septal_star_stress.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and all(item.passed for item in exp04_res)
+    else:
+        exp04_res, cached_t = _load_cached_report(output_dir / "exp04_septal_star_stress.json", expect_list=True)
+        if cached_t is not None:
+            experiment_elapsed_times["exp04"] = cached_t
 
     if run_all or "exp05" in selected:
         particles_exp05 = 300_000 if quick else 1_000_000
         print(f"[Collimators 5/6] Запуск Эксперимента 5: Бенчмарк производительности Parametric vs Direct ({particles_exp05:,} историй)...")
+        exp_start = time.perf_counter()
         exp05_res = run_exp05_speed_benchmark(output_dir=output_dir, num_particles=particles_exp05)
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp05"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp05_res,
+            json_path=output_dir / "exp05_speed_benchmark.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+    else:
+        exp05_res, cached_t = _load_cached_report(output_dir / "exp05_speed_benchmark.json", expect_list=True)
+        if cached_t is not None:
+            experiment_elapsed_times["exp05"] = cached_t
 
     if run_all or "exp06" in selected:
         particles_exp06 = 500_000 if quick else 2_500_000
         print(f"[Collimators 6/6] Запуск Эксперимента 6: Сквозная NEMA NU-1 верификация детекторной головки GE ({particles_exp06:,} историй)...")
-        exp06_res = run_exp06_nema_detector_head(output_dir=output_dir, num_particles=particles_exp06)
+        exp_start = time.perf_counter()
+        exp06_res = run_exp06_nema_detector_head(
+            output_dir=output_dir,
+            num_particles=particles_exp06,
+            save_json=False,
+        )
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp06"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp06_res,
+            json_path=output_dir / "exp06_nema_detector_head.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and all(item.passed for item in exp06_res)
+    else:
+        exp06_res, cached_t = _load_cached_report(output_dir / "exp06_nema_detector_head.json", expect_list=True)
+        if cached_t is not None:
+            experiment_elapsed_times["exp06"] = cached_t
 
     total_wall = time.perf_counter() - start_wall
+    master_provenance = _collect_run_provenance(quick=quick, elapsed_duration=total_wall)
     summary_file = _write_collimators_master_summary(
         output_dir=output_dir,
         exp01_results=exp01_res,
@@ -937,32 +1189,37 @@ def _run_collimators_domain(
         exp05_results=exp05_res,
         exp06_results=exp06_res,
         total_wall_time=total_wall,
+        quick=quick,
+        experiment_elapsed_times=experiment_elapsed_times,
+        run_provenance=master_provenance,
     )
-    print(f"Верификация коллиматоров завершена за {total_wall:.2f} с. Сводный отчет: {summary_file}")
-    return summary_file
+    print(f"Верификация коллиматоров завершена за {total_wall:.2f} с (passed={domain_passed}). Сводный отчет: {summary_file}")
+    return summary_file, domain_passed
 
 
 def _run_physics_domain(
     selected: set[str],
     quick: bool,
     output_dir: Path,
-) -> Path:
+) -> tuple[Path, bool]:
     """Запускает выбранные эксперименты домена физики, обогащает JSON метаданными provenance и формирует SUMMARY_REPORT.md."""
     run_all = "all" in selected
     output_dir.mkdir(parents=True, exist_ok=True)
     start_wall = time.perf_counter()
     experiment_elapsed_times: dict[str, float] = {}
+    domain_passed = True
 
-    exp01_rep: Exp01CrossSectionsReport | None = None
-    exp02_rep: Exp02ScatteringIndicatricesReport | None = None
-    exp03_rep: Exp03WoodcockTrackingReport | None = None
-    exp04_rep: Exp04EnergyPartitionReport | None = None
-    exp05_rep: Exp05SecondarySourceReport | None = None
-    exp06_rep: Exp06PrimarySourcesReport | None = None
-    exp07_rep: Exp07MacroscopicDosimetryReport | None = None
+    exp01_rep: Any = None
+    exp02_rep: Any = None
+    exp03_rep: Any = None
+    exp04_rep: Any = None
+    exp05_rep: Any = None
+    exp06_rep: Any = None
+    exp07_rep: Any = None
+    exp08_rep: Any = None
 
     if run_all or "exp01" in selected:
-        print("[Physics 1/7] Запуск Эксперимента 1: Таблицы сечений NIST XCOM, O(1) лог-биннинг и выбор мишени Z...")
+        print("[Physics 1/8] Запуск Эксперимента 1: Таблицы сечений NIST XCOM, O(1) лог-биннинг и выбор мишени Z...")
         exp_start = time.perf_counter()
         exp01_rep = run_exp01_cross_sections_and_target_sampling(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -971,11 +1228,16 @@ def _run_physics_domain(
             report=exp01_rep,
             json_path=output_dir / "exp01_cross_sections.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp01_rep.passed
+    else:
+        exp01_rep, cached_t = _load_cached_report(output_dir / "exp01_cross_sections.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp01"] = cached_t
 
     if run_all or "exp02" in selected:
-        print("[Physics 2/7] Запуск Эксперимента 2: Индикатрисы рассеяния (Комптон S(x,Z), Рэлей F^2(x,Z)) и 3D-кинематика...")
+        print("[Physics 2/8] Запуск Эксперимента 2: Индикатрисы рассеяния (Комптон S(x,Z), Рэлей F^2(x,Z)) и 3D-кинематика...")
         exp_start = time.perf_counter()
         exp02_rep = run_exp02_scattering_indicatrices_and_kinematics(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -984,11 +1246,16 @@ def _run_physics_domain(
             report=exp02_rep,
             json_path=output_dir / "exp02_scattering_indicatrices.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp02_rep.passed
+    else:
+        exp02_rep, cached_t = _load_cached_report(output_dir / "exp02_scattering_indicatrices.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp02"] = cached_t
 
     if run_all or "exp03" in selected:
-        print("[Physics 3/7] Запуск Эксперимента 3: Дельта-трекинг и тройная эквивалентность трекинга Вудкока...")
+        print("[Physics 3/8] Запуск Эксперимента 3: Дельта-трекинг и тройная эквивалентность трекинга Вудкока...")
         exp_start = time.perf_counter()
         exp03_rep = run_exp03_woodcock_and_delta_tracking(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -997,11 +1264,16 @@ def _run_physics_domain(
             report=exp03_rep,
             json_path=output_dir / "exp03_woodcock_tracking.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp03_rep.passed
+    else:
+        exp03_rep, cached_t = _load_cached_report(output_dir / "exp03_woodcock_tracking.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp03"] = cached_t
 
     if run_all or "exp04" in selected:
-        print("[Physics 4/7] Запуск Эксперимента 4: Пособытийный баланс энергии, подоболочки и релаксация EADL...")
+        print("[Physics 4/8] Запуск Эксперимента 4: Пособытийный баланс энергии, подоболочки и релаксация EADL...")
         exp_start = time.perf_counter()
         exp04_rep = run_exp04_energy_partition_and_atomic_relaxation(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -1010,11 +1282,16 @@ def _run_physics_domain(
             report=exp04_rep,
             json_path=output_dir / "exp04_energy_partition.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp04_rep.passed
+    else:
+        exp04_rep, cached_t = _load_cached_report(output_dir / "exp04_energy_partition.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp04"] = cached_t
 
     if run_all or "exp05" in selected:
-        print("[Physics 5/7] Запуск Эксперимента 5: Вторичный источник SecondarySource, генеалогия и пики вылета...")
+        print("[Physics 5/8] Запуск Эксперимента 5: Вторичный источник SecondarySource, генеалогия и пики вылета...")
         exp_start = time.perf_counter()
         exp05_rep = run_exp05_secondary_source_and_escape_peaks(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -1023,11 +1300,16 @@ def _run_physics_domain(
             report=exp05_rep,
             json_path=output_dir / "exp05_secondary_source.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp05_rep.passed
+    else:
+        exp05_rep, cached_t = _load_cached_report(output_dir / "exp05_secondary_source.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp05"] = cached_t
 
     if run_all or "exp06" in selected:
-        print("[Physics 6/7] Запуск Эксперимента 6: Первичные источники, таблицы Воза и поток Льюиса–Шедлера...")
+        print("[Physics 6/8] Запуск Эксперимента 6: Первичные источники, таблицы Воза и поток Льюиса–Шедлера...")
         exp_start = time.perf_counter()
         exp06_rep = run_exp06_primary_sources_and_poisson_stream(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -1036,11 +1318,16 @@ def _run_physics_domain(
             report=exp06_rep,
             json_path=output_dir / "exp06_primary_sources.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp06_rep.passed
+    else:
+        exp06_rep, cached_t = _load_cached_report(output_dir / "exp06_primary_sources.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp06"] = cached_t
 
     if run_all or "exp07" in selected:
-        print("[Physics 7/7] Запуск Эксперимента 7: Факторы накопления ANSI/ANS-6.4.3, однократное и полное альбедо и 3D-дозиметрия...")
+        print("[Physics 7/8] Запуск Эксперимента 7: Факторы накопления ANSI/ANS-6.4.3, однократное и полное альбедо и 3D-дозиметрия...")
         exp_start = time.perf_counter()
         exp07_rep = run_exp07_macroscopic_transport_and_dosimetry(output_dir=output_dir, quick=quick)
         exp_elapsed = time.perf_counter() - exp_start
@@ -1049,11 +1336,34 @@ def _run_physics_domain(
             report=exp07_rep,
             json_path=output_dir / "exp07_macroscopic_dosimetry.json",
             quick=quick,
-            elapsed_seconds=exp_elapsed,
+            elapsed_duration=exp_elapsed,
         )
+        domain_passed = domain_passed and exp07_rep.passed
+    else:
+        exp07_rep, cached_t = _load_cached_report(output_dir / "exp07_macroscopic_dosimetry.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp07"] = cached_t
+
+    if run_all or "exp08" in selected:
+        print("[Physics 8/8] Запуск Эксперимента 8: Глубокие каскады EADL (K->L->M), паритет GenealogyTracker и септальный рентген LEHR...")
+        exp_start = time.perf_counter()
+        exp08_rep = run_exp08_secondary_cascades_and_genealogy_assembly(output_dir=output_dir, quick=quick)
+        exp_elapsed = time.perf_counter() - exp_start
+        experiment_elapsed_times["exp08"] = exp_elapsed
+        _save_dataclass_report(
+            report=exp08_rep,
+            json_path=output_dir / "exp08_secondary_cascades.json",
+            quick=quick,
+            elapsed_duration=exp_elapsed,
+        )
+        domain_passed = domain_passed and exp08_rep.passed
+    else:
+        exp08_rep, cached_t = _load_cached_report(output_dir / "exp08_secondary_cascades.json")
+        if cached_t is not None:
+            experiment_elapsed_times["exp08"] = cached_t
 
     total_wall = time.perf_counter() - start_wall
-    master_provenance = _collect_run_provenance(quick=quick, elapsed_seconds=total_wall)
+    master_provenance = _collect_run_provenance(quick=quick, elapsed_duration=total_wall)
     summary_file = _write_physics_master_summary(
         output_dir=output_dir,
         exp01_report=exp01_rep,
@@ -1063,13 +1373,50 @@ def _run_physics_domain(
         exp05_report=exp05_rep,
         exp06_report=exp06_rep,
         exp07_report=exp07_rep,
+        exp08_report=exp08_rep,
         total_wall_time=total_wall,
         quick=quick,
         experiment_elapsed_times=experiment_elapsed_times,
         run_provenance=master_provenance,
     )
-    print(f"Верификация физического ядра завершена за {total_wall:.2f} с. Сводный отчет: {summary_file}")
-    return summary_file
+    print(f"Верификация физического ядра завершена за {total_wall:.2f} с (passed={domain_passed}). Сводный отчет: {summary_file}")
+    return summary_file, domain_passed
+
+
+def _validate_domain_experiments(
+    parser: argparse.ArgumentParser,
+    domain: str,
+    selected: set[str],
+) -> None:
+    """Выполняет Fail-Fast валидацию соответствия запрошенных экспериментов выбранному домену."""
+    if "all" in selected:
+        if len(selected) > 1:
+            parser.error("Специальный код 'all' не может комбинироваться с конкретными кодами экспериментов.")
+        return
+
+    if domain == "collimators":
+        allowed = set(COLLIMATOR_EXPERIMENT_CODES)
+        invalid = sorted(selected - allowed)
+        if invalid:
+            parser.error(
+                f"Эксперименты {invalid} не принадлежат домену 'collimators' "
+                f"(допустимы: {', '.join(COLLIMATOR_EXPERIMENT_CODES)} или all)."
+            )
+    elif domain == "physics":
+        allowed = set(PHYSICS_EXPERIMENT_CODES)
+        invalid = sorted(selected - allowed)
+        if invalid:
+            parser.error(
+                f"Эксперименты {invalid} не принадлежат домену 'physics' "
+                f"(допустимы: {', '.join(PHYSICS_EXPERIMENT_CODES)} или all)."
+            )
+    else:
+        invalid_for_both = sorted(selected - set(COLLIMATOR_EXPERIMENT_CODES))
+        if invalid_for_both:
+            parser.error(
+                f"При --domain all коды {invalid_for_both} отсутствуют в домене 'collimators'; "
+                f"укажите --domain physics или --experiments all."
+            )
 
 
 def main() -> None:
@@ -1088,7 +1435,7 @@ def main() -> None:
         "--experiments",
         nargs="+",
         default=["all"],
-        choices=["all", "exp01", "exp02", "exp03", "exp04", "exp05", "exp06", "exp07"],
+        choices=["all", *PHYSICS_EXPERIMENT_CODES],
         help="Список экспериментов для запуска (по умолчанию: all).",
     )
     parser.add_argument(
@@ -1105,17 +1452,26 @@ def main() -> None:
 
     args = parser.parse_args()
     selected = set(args.experiments)
+    _validate_domain_experiments(parser=parser, domain=args.domain, selected=selected)
 
+    overall_passed = True
     if args.domain == "collimators":
         collimators_dir = args.output_dir if args.output_dir is not None else Path("verification/reports/collimators")
-        _run_collimators_domain(selected=selected, quick=args.quick, output_dir=collimators_dir)
+        _, col_passed = _run_collimators_domain(selected=selected, quick=args.quick, output_dir=collimators_dir)
+        overall_passed = overall_passed and col_passed
     elif args.domain == "physics":
         physics_dir = args.output_dir if args.output_dir is not None else Path("verification/reports/physics")
-        _run_physics_domain(selected=selected, quick=args.quick, output_dir=physics_dir)
+        _, phys_passed = _run_physics_domain(selected=selected, quick=args.quick, output_dir=physics_dir)
+        overall_passed = overall_passed and phys_passed
     else:
         base_dir = args.output_dir if args.output_dir is not None else Path("verification/reports")
-        _run_collimators_domain(selected=selected, quick=args.quick, output_dir=base_dir / "collimators")
-        _run_physics_domain(selected=selected, quick=args.quick, output_dir=base_dir / "physics")
+        _, col_passed = _run_collimators_domain(selected=selected, quick=args.quick, output_dir=base_dir / "collimators")
+        _, phys_passed = _run_physics_domain(selected=selected, quick=args.quick, output_dir=base_dir / "physics")
+        overall_passed = overall_passed and col_passed and phys_passed
+
+    if not overall_passed:
+        print("ОШИБКА ВЕРИФИКАЦИИ: один или несколько критериев приемки не выполнены (passed=False).", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -8,9 +8,9 @@
 
 ---
 
-## 2. Матрица покрытия физического ядра (7 уровней / 7 экспериментов)
+## 2. Матрица покрытия физического ядра (8 уровней / 8 экспериментов)
 
-Программа верификации декомпозирована по принципу «снизу вверх» — от атомарных констант, таблиц сечений и ядер элементарных взаимодействий до дельта-трекинга Вудкока, каскадов вторичного излучения и макроскопической 3D-дозиметрии:
+Программа верификации декомпозирована по принципу «снизу вверх» — от атомарных констант, таблиц сечений и ядер элементарных взаимодействий до дельта-трекинга Вудкока, глубоких каскадов вторичного излучения, сборки семейных родословных и макроскопической 3D-дозиметрии:
 
 ```mermaid
 flowchart TD
@@ -22,6 +22,9 @@ flowchart TD
     E6["Эксп. 6: Первичные источники PrimarySource, таблицы Воза, поток Льюиса–Шедлера и Stateful Resume"] --> E7["Эксп. 7: Сквозной макроскопический транспорт — факторы накопления B(μr), альбедо и 3D-доза"]
     E3 --> E7
     E5 --> E7
+    E4 --> E8["Эксп. 8: Глубокие каскады K-L-M-N, паритет GenealogyTracker и септальная флуоресценция коллиматора"]
+    E5 --> E8
+    E6 --> E8
 ```
 
 | Код | Модуль эксперимента | Верифицируемые ядра и классы `core/` | Физические эталоны и критерии |
@@ -29,10 +32,11 @@ flowchart TD
 | **`exp01`** | `exp01_cross_sections_and_target_sampling.py` | [`AttenuationDataBase`](../../core/materials/attenuation_database.py), [`MaterialBank`](../../core/materials/material_bank.py), [`PhysicsCompiler`](../../core/physics/physics_compiler.py), [`_compute_log_energy_and_bin`](../../core/physics/physics_kernels.py#L46-L68), [`_locate_row_with_linear`](../../core/physics/physics_kernels.py#L72-L129), [`_get_macroscopic_cross_sections`](../../core/physics/physics_kernels.py#L172-L250), [`_sample_Z_scalar`](../../core/physics/processes_kernels.py#L98-L138) | Побитовый паритет $\mathcal{O}(1)$ индекса с `searchsorted`, скачки $J_s$ на краях `Pb`/`I`/`W`, правило смешения Брэгга ($\le 10^{-12}$), $\chi^2/\text{ndf}$ выбора $Z$ по парциальным сечениям |
 | **`exp02`** | `exp02_scattering_indicatrices_and_kinematics.py` | [`_compute_scattering_function_scalar`](../../core/physics/g4compton.py#L19-L54), [`_generate_compton_theta_scalar`](../../core/physics/g4compton.py#L58-L97), [`_calculate_compton_energy_deposit_scalar`](../../core/physics/g4compton.py#L101-L108), [`_generate_coherent_theta_scalar`](../../core/physics/g4coherent.py#L19-L109), [`_rotate_particle`](../../core/particles/particles_kernels.py#L27-L51) | Дифференциальное сечение Клейна–Нишины $\times S(x, Z)$, сечение Томсона $\times F^2(x, Z)$, край Комптона, сохранение $\|\mathbf{d}\|=1$ и $\mathbf{d}_0\cdot\mathbf{d}_1=\cos\theta$ |
 | **`exp03`** | `exp03_woodcock_and_delta_tracking.py` | [`_generate_free_path`](../../core/transport/transport_kernels.py#L60-L65), [`_sample_process_id`](../../core/transport/transport_kernels.py#L207-L222), [`_transport_kernel_impl`](../../core/transport/transport_kernels.py#L226-L313), [`WoodcockVoxelVolume`](../../core/geometry/voxel_volumes.py#L28-L145), [`WoodcockParametricVolume`](../../core/geometry/woodcock_volumes.py#L22-L88), [`call_cfunc_ptr`](../../core/transport/transport_kernels.py#L50) | Закон Бугера $e^{-\mu L}$, инвариантность реальных столкновений при масштабировании мажоранты $\kappa \in [1, 100]$, паритет 3D-воксельного/параметрического Вудкока и пограничного RayCasting в слоистом фантоме |
-| **`exp04`** | `exp04_energy_partition_and_atomic_relaxation.py` | [`partition_compton_energy_kernel`](../../core/physics/processes_kernels.py#L310-L342), [`partition_photoelectric_energy_kernel`](../../core/physics/processes_kernels.py#L346-L448), [`_sample_ionized_subshell_scalar`](../../core/physics/processes_kernels.py#L209-L257), [`_sample_vacancy_relaxation_emission`](../../core/physics/processes_kernels.py#L261-L306), [`AtomicRelaxationBank`](../../core/physics/physics_buffer.py#L29-L53) | Пособытийный баланс энергии $|\Delta E - (E_{\text{dep}} + \sum E_{\text{sec}})| < 10^{-14}$, 3 режима порогов (`Local`, `Kerma`, `Coupled`), закрытие $K$-оболочки при $E < E_K$, выходы $\omega_s$ и линии EADL |
-| **`exp05`** | `exp05_secondary_source_and_escape_peaks.py` | [`SecondarySource`](../../core/source/secondary_source.py#L21-L125), [`SecondaryActivationBuffer`](../../core/physics/interaction_buffers.py), [`_compute_activation_time`](../../core/physics/processes_kernels.py#L142-L167), [`_sample_secondary_emission_time`](../../core/source/source_kernels.py#L510-L542), [`inject_secondary_sources_kernel`](../../core/source/source_kernels.py#L575-L650) | Время пролета $l/v(E,m_0)$ ($\gamma$ vs $e^-$), экспонента задержки $\lambda_{\text{sec}}$, уникальность `particle_ID` и связность `parent_ID`, уплотнение хвоста буфера, пик вылета иода $111.9\text{ кэВ}$ в $\text{NaI(Tl)}$ и $K$-линии $\text{Pb}$ |
+| **`exp04`** | `exp04_energy_partition_and_atomic_relaxation.py` | [`partition_compton_energy_kernel`](../../core/physics/processes_kernels.py), [`partition_photoelectric_energy_kernel`](../../core/physics/processes_kernels.py), [`_sample_ionized_subshell_scalar`](../../core/physics/processes_kernels.py), [`AtomicRelaxationBank`](../../core/physics/physics_buffer.py#L29-L57) | Пособытийный баланс энергии $|\Delta E - (E_{\text{dep}} + \sum E_{\text{sec}})| < 10^{-14}$, режимы порогов (`Local`, `Kerma`), закрытие $K$-оболочки при $E < E_K$, выходы $\omega_s$ и линии EADL |
+| **`exp05`** | `exp05_secondary_source_and_escape_peaks.py` | [`SecondarySource`](../../core/source/secondary_source.py#L21-L125), [`SecondaryActivationBuffer`](../../core/physics/interaction_buffers.py), [`_compute_activation_time`](../../core/physics/processes_kernels.py), [`_sample_secondary_emission_time`](../../core/source/source_kernels.py), [`inject_secondary_sources_kernel`](../../core/source/source_kernels.py) | Время пролета $l/v(E,m_0)$ ($\gamma$ vs $e^-$), экспонента задержки $\lambda_{\text{sec}}$, уникальность `particle_ID` и связность `parent_ID`, уплотнение хвоста буфера, пик вылета иода $111.9\text{ кэВ}$ в $\text{NaI(Tl)}$ и $K$-линии $\text{Pb}$ |
 | **`exp06`** | `exp06_primary_sources_and_poisson_stream.py` | [`PrimarySource`](../../core/source/primary_source.py#L21-L124), [`SourceCompiler`](../../core/source/source_compiler.py#L27-L224), [`build_alias_tables`](../../core/source/alias_tables.py#L81-L114), [`_sample_channel_energy`](../../core/source/source_kernels.py#L57-L89), [`_sample_channel_position`](../../core/source/source_kernels.py#L160-L183), [`inject_poisson_sources_kernel`](../../core/source/source_kernels.py#L397-L506) | Точность таблиц Воза, обращение трапеций `ContinuousSpectrum`, 3D-выборка вокселей и конуса с поворотом, прореживание Льюиса–Шедлера ($\text{Fano}\approx 1$), побитовая независимость от `batch_capacity` и `Stateful Resume` |
-| **`exp07`** | `exp07_macroscopic_transport_and_dosimetry.py` | [`SimulationManager`](../../core/transport/simulation_managers.py#L62-L493), [`ParticlePropagator`](../../core/transport/propagator.py#L30-L130), [`DoseGridNode`](../../core/scene/dose_grid_node.py), [`DoseMapHandler`](../../core/data/dose_map_handler.py), [`HistoryAssemblerHandler`](../../core/data/data_handlers.py) | Факторы накопления $B(\mu r)$ в воде (сверка с аналитикой Тейлора/Бергера), альбедо и пик обратного рассеяния $180^\circ$, глобальный баланс энергии сцены и 100% паритет суммы `DoseGrid` с `InteractionBuffer` |
+| **`exp07`** | `exp07_macroscopic_transport_and_dosimetry.py` | [`SimulationManager`](../../core/transport/simulation_managers.py), [`ParticlePropagator`](../../core/transport/propagator.py), [`DoseGridNode`](../../core/scene/dose_grid_node.py), [`DoseMapHandler`](../../core/data/dose_map_handler.py), [`HistoryAssemblerHandler`](../../core/data/data_handlers.py) | Факторы накопления $B(\mu r)$ в воде (сверка с ANSI/ANS-6.4.3-1991), альбедо и пик обратного рассеяния $180^\circ$, глобальный баланс энергии сцены и 100% паритет суммы `DoseGrid` с `InteractionBuffer` |
+| **`exp08`** | `exp08_secondary_cascades_and_genealogy_assembly.py` | [`partition_photoelectric_energy_kernel`](../../core/physics/processes_kernels.py), [`GenealogyTracker`](../../core/data/genealogy_tracker.py), [`HistoryAssemblerHandler`](../../core/data/data_handlers.py), [`DirectStreamHandler`](../../core/data/data_handlers.py), [`DataManager.inspect_resume_state`](../../core/data/data_manager.py), [`DirectParallelCollimator`](../../core/geometry/direct_collimators.py), [`ParametricParallelCollimator`](../../core/geometry/parametric_collimators.py) | Выходы $\omega_{L3}, \nu_{L1}, \nu_{L2}$ Костера–Кронига (Krause 1979), полином множественности $G_K(z)$, причинность $t_{\text{act}} \le t_K \le t_L \le t_M$, `0`-ULP паритет 4-поколенных родословных с оракулом `DirectStream`, `Stateful Resume`, септальная флуоресценция $\text{Pb } K/L$ коллиматора `LEHR` |
 
 ---
 
@@ -216,13 +220,24 @@ flowchart TD
 
 ---
 
+### Эксперимент 8: Глубокие атомные каскады (`K -> L -> M -> N`), паритет родословных `GenealogyTracker` и септальная флуоресценция (`exp08_secondary_cascades_and_genealogy_assembly.py`)
+
+Подробная декомпозиция приведена в профильном плане [`secondary_radiation_and_genealogy_verification_plan.md`](secondary_radiation_and_genealogy_verification_plan.md):
+1. **Глубокий DFS-каскад `ENDF/B-VIII.0 EADL` и переходы Костера–Кронига:** сверка выходов $\omega_{L3}, \nu_{L1}, \nu_{L2}$ ($\text{I}, \text{W}, \text{Pb}$) с Krause (1979) Table 3, сверка распределения мультифотонной множественности $P(N_\gamma = 0, 1, 2, \ge 3)$ из $K$-вакансии с точной производящей функцией $G_K(z)$, сканирование `photon_production_cut` $\in [0.5, 90]\text{ кэВ}$ и проверка причинной монотонности времени $t_{\text{act}} \le t_K \le t_L \le t_M$.
+2. **Графовый оракул-паритет `GenealogyTracker` + `HistoryAssemblerHandler` (4 поколения):** стресс-проверка против постфактум-оракула по полному потоку `DirectStreamHandler` при $>85\%$ фоновых историй и микро-дроблении `batch_capacity=64, buffer_capacity=256, buffer_size=8192` с абсолютным допуском `0` расхождений (`0` сирот `parent_ID`, `0` потерянных бесстолкновительных вторичных листьев, `0 ULP`).
+3. **Инвариантность конвейера HDF5, `Stateful Resume` и ПЭТ-совпадения:** побитовое совпадение при дроблении буферов записи, двухэтапном `Stateful Resume` $[0, T/2] + [T/2, T]$ через `DataManager.inspect_resume_state`, режиме `save_initial_states=False` и фильтре двухдетекторных совпадений (`min_coincidence_detectors=2`) со строгим отсевом упругого рассеяния Рэлея ($\Delta E = 0$).
+4. **Септальная $K/L$-флуоресценция коллиматора `LEHR` в кристалле $\text{NaI(Tl)}$:** пороговый закон $80\text{ кэВ} < E_K(\text{Pb}) \implies 0$ квантов $\text{Pb } K$, 4-компонентная причинная декомпозиция спектра при $140.5\text{ кэВ}$ (включая 3-поколенный пик `Pb K -> I K-escape` $\sim 46.4\text{ кэВ}$), восстановление фотопика при сборке по `root_id` и паритет `Direct` vs `Parametric`.
+5. **Графики (`exp08_secondary_cascades.png`):** 4-панельный сводный отчет (множественность $G_K(z)$ и кривая $E_{\text{cut}}$; $K+L+M$-спектр $\text{Pb}$ и выходы Krause 1979; паритет поколений `1..4` оракула и `HistoryAssemblerHandler`; 4-компонентный спектр кристалла $\text{NaI(Tl)}$ за коллиматором `LEHR`).
+
+---
+
 ## 4. Архитектура файлов и интеграция в CLI
 
 ```text
 verification/
 ├── README.md                                                  # Обновление описания доменов collimators и physics
-├── run_verification.py                                        # Поддержка --domain physics | collimators | all
-├── physics/                                                   # Новый домен: комплексная верификация физического ядра
+├── run_verification.py                                        # Строгая доменная валидация CLI, provenance SHA-256 и exit code
+├── physics/                                                   # Комплексная верификация физического ядра (EXP-01..EXP-08)
 │   ├── __init__.py
 │   ├── exp01_cross_sections_and_target_sampling.py            # Сечения NIST XCOM, O(1) лог-индекс, края и выбор Z
 │   ├── exp02_scattering_indicatrices_and_kinematics.py        # Индикатрисы Комптона S(x,Z), Рэлея F(x,Z) и 3D-поворот
@@ -231,17 +246,19 @@ verification/
 │   ├── exp05_secondary_source_and_escape_peaks.py             # SecondarySource, генеалогия, K-Escape пик в NaI и Pb X-rays
 │   ├── exp06_primary_sources_and_poisson_stream.py            # Таблицы Воза, спектры, поток Льюиса–Шедлера и Stateful Resume
 │   ├── exp07_macroscopic_transport_and_dosimetry.py           # Факторы накопления B(μr), альбедо и 3D-доза DoseMapHandler
-│   └── plotting.py                                            # Отрисовка многопанельных графиков для exp01..exp07 (Agg)
+│   ├── exp08_secondary_cascades_and_genealogy_assembly.py     # Глубокие каскады EADL, оракул GenealogyTracker и рентген LEHR
+│   └── plotting.py                                            # Отрисовка многопанельных графиков для exp01..exp08 (Agg)
 └── reports/
     └── physics/                                               # Автогенерируемые артефакты прогона
         ├── SUMMARY_REPORT.md
-        ├── exp01_cross_sections_and_target_sampling.json / .png
-        ├── exp02_scattering_indicatrices_and_kinematics.json / .png
-        ├── exp03_woodcock_and_delta_tracking.json / .png
-        ├── exp04_energy_partition_and_atomic_relaxation.json / .png
-        ├── exp05_secondary_source_and_escape_peaks.json / .png
-        ├── exp06_primary_sources_and_poisson_stream.json / .png
-        └── exp07_macroscopic_transport_and_dosimetry.json / .png
+        ├── exp01_cross_sections.json / .png
+        ├── exp02_scattering_indicatrices.json / .png
+        ├── exp03_woodcock_tracking.json / .png
+        ├── exp04_energy_partition.json / .png
+        ├── exp05_secondary_source.json / .png
+        ├── exp06_primary_sources.json / .png
+        ├── exp07_macroscopic_dosimetry.json / .png
+        └── exp08_secondary_cascades.json / .png
 ```
 
 ---

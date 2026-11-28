@@ -43,7 +43,9 @@ from core.geometry.parametric_collimators import ParametricParallelCollimator
 from core.geometry.volumes import Volume
 from core.other.typing_definitions import Float
 from core.physics.interaction_buffers import ChunkType
+from core.source.sources import Source
 from core.transport.propagator import ParticlePropagator
+from core.transport.simulation_managers import SimulationManager
 import settings.database_setting as database_setting
 from verification.common.metrics import (
     ProfileResolutionMetrics,
@@ -56,27 +58,29 @@ from verification.common.presets import (
     CollimatorPreset,
     RadionuclidePreset,
 )
-from verification.common.scene_builders import (
-    CollimatorImplementationKind,
-    QuotaBoundedSimulationManager,
-)
-from core.source.sources import Source
+from verification.common.scene_builders import CollimatorImplementationKind
+from verification.common.transport_and_telemetry import resolve_compact_family_roots
 
 
 @dataclass(frozen=True)
 class CrystalScintillationEvents:
     """Собранные сцинтилляционные события в кристалле NaI(Tl) после прохождения полной головки.
 
+    Все взаимодействия кристалла агрегируются по корню причинной семьи (root_id первичного распада),
+    что предотвращает искусственное дробление одной сцинтилляционной вспышки при перепоглощении
+    характеристических квантов I K/L внутри того же кристалла.
+
     Attributes:
-        particle_id: Идентификаторы частиц, выделивших энергию в кристалле.
-        deposited_energy: Истинная суммарная выделенная энергия в кристалле NaI(Tl) [МэВ].
-        measured_energy: Измеренная энергия после размытия ФЭУ [МэВ].
-        relative_x: Измеренная координата X относительно источника (с учетом R_int) [мм].
-        relative_y: Измеренная координата Y относительно источника (с учетом R_int) [мм].
-        interaction_depth: Глубина взаимодействия (DOI) от входной грани кристалла [мм].
-        had_collimator_scatter: Флаг рассеяния фотона в свинце коллиматора до попадания в кристалл.
-        had_pyrex_backscatter: Флаг обратного рассеяния фотона из световода Pyrex в кристалл.
-        photopeak_mask: Булева маска попадания измеренной энергии в окно фотопика +-10%.
+        particle_id: Идентификаторы корневых частиц семей (root_id), выделивших энергию в кристалле.
+        deposited_energy: Истинная суммарная выделенная энергия семьи в кристалле NaI(Tl) [МэВ].
+        measured_energy: Измеренная энергия вспышки после размытия ФЭУ [МэВ].
+        relative_x: Измеренная координата X относительно точки первичного распада root_id (с учетом R_int) [мм].
+        relative_y: Измеренная координата Y относительно точки первичного распада root_id (с учетом R_int) [мм].
+        interaction_depth: Энергетически взвешенная глубина взаимодействия (DOI) от входной грани кристалла [мм].
+        had_collimator_scatter: Флаг рассеяния фотона семьи в свинце коллиматора до попадания в кристалл.
+        had_pyrex_backscatter: Флаг обратного рассеяния фотона семьи из световода Pyrex в кристалл.
+        is_septal_fluorescence: Флаг события септальной флуоресценции свинца коллиматора в кристалле.
+        photopeak_mask: Булева маска попадания измеренной энергии вспышки в окно фотопика +-10%.
     """
 
     particle_id: NDArray[np.int64]
@@ -87,6 +91,7 @@ class CrystalScintillationEvents:
     interaction_depth: NDArray[np.float64]
     had_collimator_scatter: NDArray[np.bool_]
     had_pyrex_backscatter: NDArray[np.bool_]
+    is_septal_fluorescence: NDArray[np.bool_]
     photopeak_mask: NDArray[np.bool_]
 
 
@@ -95,16 +100,18 @@ class SingleHeadRunMetrics:
     """Метрики одного сквозного прогона полной детекторной головки гамма-камеры.
 
     Attributes:
-        crystal_interacted_count: Общее число фотонов, провзаимодействовавших в кристалле NaI(Tl).
+        crystal_interacted_count: Общее число сцинтилляционных вспышек (семей) в кристалле NaI(Tl).
         photopeak_count: Число зарегистрированных импульсов в энергетическом окне фотопика +-10%.
-        photopeak_fraction_in_crystal: Доля фотопиковых событий от всех взаимодействий в кристалле.
+        photopeak_fraction_in_crystal: Доля фотопиковых событий от всех вспышек в кристалле.
         system_fwhm: Сквозное системное пространственное разрешение FWHM в окне фотопика [мм].
         system_fwtm: Сквозное системное пространственное разрешение FWTM в окне фотопика [мм].
         system_activity_sensitivity: Сквозная системная чувствительность NEMA NU-1 [имп./с/МБк].
         system_activity_sensitivity_error: Пуассоновская погрешность системной чувствительности [имп./с/МБк].
         mean_interaction_depth: Средняя глубина взаимодействия (DOI) в кристалле для фотопика [мм].
-        collimator_scatter_fraction_in_peak: Доля рассеянных в коллиматоре фотонов внутри фотопика.
-        pyrex_backscatter_fraction_in_crystal: Доля событий в кристалле с участием обратного рассеяния от Pyrex.
+        collimator_scatter_fraction_in_peak: Доля рассеянных в коллиматоре событий внутри фотопика.
+        pyrex_backscatter_fraction_in_crystal: Доля вспышек в кристалле с участием обратного рассеяния от Pyrex.
+        septal_fluorescence_fraction_in_crystal: Доля вспышек септальной флуоресценции Pb K/L среди всех событий кристалла.
+        septal_fluorescence_fraction_in_peak: Доля вспышек септальной флуоресценции Pb K/L внутри окна фотопика.
         elapsed_time: Время выполнения Монте-Карло симуляции [с].
     """
 
@@ -118,6 +125,8 @@ class SingleHeadRunMetrics:
     mean_interaction_depth: float
     collimator_scatter_fraction_in_peak: float
     pyrex_backscatter_fraction_in_crystal: float
+    septal_fluorescence_fraction_in_crystal: float
+    septal_fluorescence_fraction_in_peak: float
     elapsed_time: float
 
 
@@ -162,6 +171,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
     _crystal_volume_id: int
     _pyrex_volume_id: int
     _collimator_volume_ids: set[int]
+    _collimator_vol_array: NDArray[np.int64]
     _z_crystal_front: float
     _nominal_energy: float
     _energy_resolution_ref: float
@@ -172,6 +182,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
     _initial_chunks: list[dict[str, NDArray[Any]]]
     _crystal_chunks: list[dict[str, NDArray[Any]]]
     _collimator_scatter_ids: list[NDArray[np.int64]]
+    _collimator_photoelectric_ids: list[NDArray[np.int64]]
     _pyrex_scatter_ids: list[NDArray[np.int64]]
     _events: CrystalScintillationEvents | None
 
@@ -200,6 +211,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
         self._crystal_volume_id = int(crystal_volume_id)
         self._pyrex_volume_id = int(pyrex_volume_id)
         self._collimator_volume_ids = set(collimator_volume_ids)
+        self._collimator_vol_array = np.array(sorted(self._collimator_volume_ids), dtype=np.int64)
         self._z_crystal_front = float(z_crystal_front)
         self._nominal_energy = float(nominal_energy)
         self._energy_resolution_ref = float(energy_resolution_ref)
@@ -210,6 +222,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
         self._initial_chunks = []
         self._crystal_chunks = []
         self._collimator_scatter_ids = []
+        self._collimator_photoelectric_ids = []
         self._pyrex_scatter_ids = []
         self._events = None
 
@@ -223,15 +236,21 @@ class NemaDetectorHeadHandler(BaseDataHandler):
         return self._events
 
     def process_chunk(self, chunk: dict[str, Any]) -> None:
-        """Перехватывает начальные координаты рождения и взаимодействия в кристалле, коллиматоре и Pyrex."""
+        """Перехватывает родословную рождения и взаимодействия в кристалле, коллиматоре и Pyrex."""
         chunk_type = chunk.get("type")
         data = chunk.get("data")
         if data is None:
             return
 
         if chunk_type == ChunkType.INITIAL_STATES:
+            parent_arr = (
+                np.asarray(data["parent_ID"], dtype=np.int64).copy()
+                if "parent_ID" in data
+                else np.full(len(data["particle_ID"]), -1, dtype=np.int64)
+            )
             self._initial_chunks.append({
                 "particle_ID": np.asarray(data["particle_ID"], dtype=np.int64).copy(),
+                "parent_ID": parent_arr,
                 "pos_x": np.asarray(data["pos_x"], dtype=np.float64).copy(),
                 "pos_y": np.asarray(data["pos_y"], dtype=np.float64).copy(),
             })
@@ -250,18 +269,21 @@ class NemaDetectorHeadHandler(BaseDataHandler):
                     "energy_deposit": np.asarray(data["energy_deposit"][crystal_mask], dtype=np.float64).copy(),
                 })
 
-            scatter_mask = proc_ids != 0
-            if np.any(scatter_mask):
-                collimator_mask = scatter_mask & np.isin(vol_ids, list(self._collimator_volume_ids))
-                if np.any(collimator_mask):
-                    self._collimator_scatter_ids.append(part_ids[collimator_mask].copy())
+            if self._collimator_vol_array.size > 0:
+                in_collimator = np.isin(vol_ids, self._collimator_vol_array)
+                collimator_scatter_mask = in_collimator & (proc_ids != 0)
+                if np.any(collimator_scatter_mask):
+                    self._collimator_scatter_ids.append(part_ids[collimator_scatter_mask].copy())
+                collimator_pe_mask = in_collimator & (proc_ids == 0)
+                if np.any(collimator_pe_mask):
+                    self._collimator_photoelectric_ids.append(part_ids[collimator_pe_mask].copy())
 
-                pyrex_mask = scatter_mask & (vol_ids == self._pyrex_volume_id)
-                if np.any(pyrex_mask):
-                    self._pyrex_scatter_ids.append(part_ids[pyrex_mask].copy())
+            pyrex_mask = (proc_ids != 0) & (vol_ids == self._pyrex_volume_id)
+            if np.any(pyrex_mask):
+                self._pyrex_scatter_ids.append(part_ids[pyrex_mask].copy())
 
     def finalize(self) -> None:
-        """Агрегирует энерговыделения в кристалле NaI(Tl) и моделирует отклик ФЭУ камеры Ангера."""
+        """Агрегирует энерговыделения в кристалле NaI(Tl) по корню семьи root_id и моделирует отклик Ангера."""
         if not self._crystal_chunks:
             empty_f = np.zeros(0, dtype=np.float64)
             empty_i = np.zeros(0, dtype=np.int64)
@@ -275,6 +297,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
                 interaction_depth=empty_f,
                 had_collimator_scatter=empty_b,
                 had_pyrex_backscatter=empty_b,
+                is_septal_fluorescence=empty_b,
                 photopeak_mask=empty_b,
             )
             return
@@ -285,16 +308,71 @@ class NemaDetectorHeadHandler(BaseDataHandler):
         cryst_z = np.concatenate([chunk["pos_z"] for chunk in self._crystal_chunks])
         cryst_edep = np.concatenate([chunk["energy_deposit"] for chunk in self._crystal_chunks])
 
-        unique_ids, inverse_indices = np.unique(cryst_ids, return_inverse=True)
+        if self._initial_chunks:
+            init_ids = np.concatenate([chunk["particle_ID"] for chunk in self._initial_chunks])
+            init_parents = np.concatenate([chunk["parent_ID"] for chunk in self._initial_chunks])
+            init_x = np.concatenate([chunk["pos_x"] for chunk in self._initial_chunks])
+            init_y = np.concatenate([chunk["pos_y"] for chunk in self._initial_chunks])
+
+            sort_order = np.argsort(init_ids)
+            sorted_init_ids = init_ids[sort_order]
+            sorted_parents = init_parents[sort_order]
+            sorted_x = init_x[sort_order]
+            sorted_y = init_y[sort_order]
+            sorted_roots = resolve_compact_family_roots(sorted_init_ids, sorted_parents)
+            num_init = int(sorted_init_ids.size)
+
+            # Определение ветвей септальной флуоресценции (вторичные кванты от фотоэффекта в коллиматоре и их каскад)
+            if self._collimator_photoelectric_ids and num_init > 0:
+                coll_pe_unique = np.unique(np.concatenate(self._collimator_photoelectric_ids))
+                identity_slots = np.arange(num_init, dtype=np.int64)
+                par_found = np.searchsorted(sorted_init_ids, sorted_parents)
+                par_clipped = np.clip(par_found, 0, num_init - 1)
+                valid_par = (sorted_parents >= 0) & (sorted_init_ids[par_clipped] == sorted_parents)
+                parent_slots = np.where(valid_par, par_clipped, identity_slots)
+
+                from_septal_fluor = (sorted_parents >= 0) & np.isin(sorted_parents, coll_pe_unique)
+                ancestor_slots = parent_slots.copy()
+                for _ in range(64):
+                    propagated = from_septal_fluor | from_septal_fluor[ancestor_slots]
+                    next_ancestors = ancestor_slots[ancestor_slots]
+                    if np.array_equal(propagated, from_septal_fluor) and np.array_equal(
+                        next_ancestors, ancestor_slots
+                    ):
+                        break
+                    from_septal_fluor = propagated
+                    ancestor_slots = next_ancestors
+            else:
+                from_septal_fluor = np.zeros(num_init, dtype=np.bool_)
+
+            cryst_found = np.searchsorted(sorted_init_ids, cryst_ids)
+            cryst_clipped = np.clip(cryst_found, 0, max(num_init - 1, 0))
+            cryst_matched = (num_init > 0) & (sorted_init_ids[cryst_clipped] == cryst_ids)
+            cryst_root_ids = np.where(cryst_matched, sorted_roots[cryst_clipped], cryst_ids)
+            cryst_hit_septal_fluor = np.where(cryst_matched, from_septal_fluor[cryst_clipped], False)
+        else:
+            sorted_init_ids = np.zeros(0, dtype=np.int64)
+            sorted_roots = np.zeros(0, dtype=np.int64)
+            sorted_x = np.zeros(0, dtype=np.float64)
+            sorted_y = np.zeros(0, dtype=np.float64)
+            cryst_root_ids = cryst_ids
+            cryst_hit_septal_fluor = np.zeros(cryst_ids.size, dtype=np.bool_)
+
+        unique_root_ids, inverse_indices = np.unique(cryst_root_ids, return_inverse=True)
         deposited_energy = np.bincount(inverse_indices, weights=cryst_edep).astype(np.float64)
 
         valid_energy = deposited_energy > 1e-9
-        unique_ids = unique_ids[valid_energy]
+        unique_root_ids = unique_root_ids[valid_energy]
         deposited_energy = deposited_energy[valid_energy]
 
         weighted_x = np.bincount(inverse_indices, weights=cryst_edep * cryst_x)[valid_energy]
         weighted_y = np.bincount(inverse_indices, weights=cryst_edep * cryst_y)[valid_energy]
         weighted_z = np.bincount(inverse_indices, weights=cryst_edep * cryst_z)[valid_energy]
+        septal_fluor_hits = np.bincount(
+            inverse_indices,
+            weights=(cryst_hit_septal_fluor & (cryst_edep > 0.0)).astype(np.int64),
+        )[valid_energy]
+        is_septal_fluorescence = septal_fluor_hits > 0
 
         scint_x = weighted_x / deposited_energy
         scint_y = weighted_y / deposited_energy
@@ -303,30 +381,35 @@ class NemaDetectorHeadHandler(BaseDataHandler):
 
         birth_x = np.zeros_like(scint_x)
         birth_y = np.zeros_like(scint_y)
-        if self._initial_chunks:
-            init_ids = np.concatenate([chunk["particle_ID"] for chunk in self._initial_chunks])
-            init_x = np.concatenate([chunk["pos_x"] for chunk in self._initial_chunks])
-            init_y = np.concatenate([chunk["pos_y"] for chunk in self._initial_chunks])
-            sort_order = np.argsort(init_ids)
-            sorted_init_ids = init_ids[sort_order]
-            found_idx = np.searchsorted(sorted_init_ids, unique_ids)
-            found_idx = np.clip(found_idx, 0, max(len(sorted_init_ids) - 1, 0))
-            matched = (len(sorted_init_ids) > 0) & (sorted_init_ids[found_idx] == unique_ids)
-            original_pos = sort_order[found_idx]
-            birth_x = np.where(matched, init_x[original_pos], 0.0)
-            birth_y = np.where(matched, init_y[original_pos], 0.0)
+        if sorted_init_ids.size > 0:
+            root_found = np.searchsorted(sorted_init_ids, unique_root_ids)
+            root_clipped = np.clip(root_found, 0, sorted_init_ids.size - 1)
+            matched_root = sorted_init_ids[root_clipped] == unique_root_ids
+            birth_x = np.where(matched_root, sorted_x[root_clipped], 0.0)
+            birth_y = np.where(matched_root, sorted_y[root_clipped], 0.0)
+
+        def _map_ids_to_roots(raw_id_chunks: list[NDArray[np.int64]]) -> NDArray[np.int64]:
+            if not raw_id_chunks:
+                return np.zeros(0, dtype=np.int64)
+            merged_ids = np.unique(np.concatenate(raw_id_chunks))
+            if sorted_init_ids.size == 0:
+                return merged_ids
+            loc = np.searchsorted(sorted_init_ids, merged_ids)
+            loc_clipped = np.clip(loc, 0, sorted_init_ids.size - 1)
+            ok = sorted_init_ids[loc_clipped] == merged_ids
+            return np.unique(np.where(ok, sorted_roots[loc_clipped], merged_ids))
 
         if self._collimator_scatter_ids:
-            all_coll_scat = np.unique(np.concatenate(self._collimator_scatter_ids))
-            had_coll_scatter = np.isin(unique_ids, all_coll_scat)
+            coll_scat_roots = _map_ids_to_roots(self._collimator_scatter_ids)
+            had_coll_scatter = np.isin(unique_root_ids, coll_scat_roots) & (~is_septal_fluorescence)
         else:
-            had_coll_scatter = np.zeros(len(unique_ids), dtype=np.bool_)
+            had_coll_scatter = np.zeros(len(unique_root_ids), dtype=np.bool_)
 
         if self._pyrex_scatter_ids:
-            all_pyrex_scat = np.unique(np.concatenate(self._pyrex_scatter_ids))
-            had_pyrex_back = np.isin(unique_ids, all_pyrex_scat)
+            pyrex_scat_roots = _map_ids_to_roots(self._pyrex_scatter_ids)
+            had_pyrex_back = np.isin(unique_root_ids, pyrex_scat_roots)
         else:
-            had_pyrex_back = np.zeros(len(unique_ids), dtype=np.bool_)
+            had_pyrex_back = np.zeros(len(unique_root_ids), dtype=np.bool_)
 
         # Размытие энергии в тракте ФЭУ: FWHM(E) = R_ref * sqrt(E_ref * E)
         fwhm_to_sigma = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
@@ -341,7 +424,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
             deposited_energy + self._rng.normal(0.0, sigma_energy, size=len(deposited_energy)),
         )
 
-        # Собственное пространственное разрешение решетки ФЭУ Ангера R_int
+        # Собственное пространственное разрешение решетки ФЭУ Ангера R_int относительно первичного распада root_id
         sigma_spatial = self._intrinsic_fwhm * fwhm_to_sigma
         relative_x = (
             (scint_x - birth_x)
@@ -360,7 +443,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
         )
 
         self._events = CrystalScintillationEvents(
-            particle_id=unique_ids,
+            particle_id=unique_root_ids,
             deposited_energy=deposited_energy,
             measured_energy=measured_energy,
             relative_x=relative_x,
@@ -368,6 +451,7 @@ class NemaDetectorHeadHandler(BaseDataHandler):
             interaction_depth=interaction_depth,
             had_collimator_scatter=had_coll_scatter,
             had_pyrex_backscatter=had_pyrex_back,
+            is_septal_fluorescence=is_septal_fluorescence,
             photopeak_mask=photopeak_mask,
         )
 
@@ -536,16 +620,18 @@ def run_single_detector_head_simulation(
     )
 
     batch_size = min(num_particles, 500_000)
-    sim_manager = QuotaBoundedSimulationManager(
+    sim_manager = SimulationManager(
         scene=world_volume,
         propagator=_get_head_propagator(),
-        stop_time=Float(1.0 * units.s),
-        particles_number=batch_size,
-        min_energy=Float(5.0 * units.keV),
+        stop_time=None,
+        particles_number=num_particles,
+        batch_capacity=batch_size,
+        min_energy=Float(1.0 * units.keV),
         buffer_capacity=max(batch_size * 3, 200_000),
         seed=seed,
         consumed_chunk_types=head_handler.consumed_chunk_types,
-        max_emitted_particles=num_particles,
+        enable_atomic_relaxation=True,
+        photon_production_cut=Float(1.0 * units.keV),
     )
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -592,6 +678,12 @@ def run_single_detector_head_simulation(
     pyrex_back_in_cryst = (
         float(np.mean(events.had_pyrex_backscatter)) if crystal_total > 0 else 0.0
     )
+    septal_fluor_in_cryst = (
+        float(np.mean(events.is_septal_fluorescence)) if crystal_total > 0 else 0.0
+    )
+    septal_fluor_in_peak = (
+        float(np.mean(events.is_septal_fluorescence[peak_mask])) if peak_count > 0 else 0.0
+    )
 
     metrics = SingleHeadRunMetrics(
         crystal_interacted_count=crystal_total,
@@ -604,6 +696,8 @@ def run_single_detector_head_simulation(
         mean_interaction_depth=mean_doi,
         collimator_scatter_fraction_in_peak=coll_scat_in_peak,
         pyrex_backscatter_fraction_in_crystal=pyrex_back_in_cryst,
+        septal_fluorescence_fraction_in_crystal=septal_fluor_in_cryst,
+        septal_fluorescence_fraction_in_peak=septal_fluor_in_peak,
         elapsed_time=elapsed_time,
     )
     return metrics, events
@@ -621,6 +715,7 @@ def run_exp06_nema_detector_head(
     output_dir: Path,
     num_particles: int = 2_500_000,
     scenarios: tuple[tuple[str, str], ...] = DEFAULT_NEMA_HEAD_SCENARIOS,
+    save_json: bool = True,
 ) -> list[NemaDetectorHeadComparisonResult]:
     """Запускает Эксперимент 6: сквозную верификацию полной детекторной головки GE Discovery по NEMA NU-1."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -629,6 +724,7 @@ def run_exp06_nema_detector_head(
     showcase_energy_centers = np.linspace(0.01, 0.18, 85, dtype=np.float64)
     showcase_energy_hist_param = np.zeros_like(showcase_energy_centers)
     showcase_energy_hist_direct = np.zeros_like(showcase_energy_centers)
+    showcase_septal_fluor_hist_direct = np.zeros_like(showcase_energy_centers)
     showcase_prof_centers = np.linspace(-30.0, 30.0, 81, dtype=np.float64)
     showcase_prof_hist_param = np.zeros_like(showcase_prof_centers)
     showcase_prof_hist_direct = np.zeros_like(showcase_prof_centers)
@@ -661,8 +757,13 @@ def run_exp06_nema_detector_head(
             showcase_energy_centers = 0.5 * (energy_edges[:-1] + energy_edges[1:])
             hist_energy_param, _ = np.histogram(events_param.measured_energy, bins=energy_edges)
             hist_energy_direct, _ = np.histogram(events_direct.measured_energy, bins=energy_edges)
+            hist_fluor_direct, _ = np.histogram(
+                events_direct.measured_energy[events_direct.is_septal_fluorescence],
+                bins=energy_edges,
+            )
             showcase_energy_hist_param = hist_energy_param.astype(np.float64)
             showcase_energy_hist_direct = hist_energy_direct.astype(np.float64)
+            showcase_septal_fluor_hist_direct = hist_fluor_direct.astype(np.float64)
 
             prof_edges = np.linspace(-30.0, 30.0, 82, dtype=np.float64)
             showcase_prof_centers = 0.5 * (prof_edges[:-1] + prof_edges[1:])
@@ -739,11 +840,13 @@ def run_exp06_nema_detector_head(
         showcase_label=showcase_title,
         photopeak_window_bounds=showcase_window,
         output_path=output_dir / "exp06_nema_detector_head.png",
+        septal_fluorescence_hist_direct=showcase_septal_fluor_hist_direct,
     )
 
-    json_path = output_dir / "exp06_nema_detector_head.json"
-    with json_path.open("w", encoding="utf-8") as json_file:
-        json.dump([asdict(item) for item in results], json_file, indent=2, ensure_ascii=False)
+    if save_json:
+        json_path = output_dir / "exp06_nema_detector_head.json"
+        with json_path.open("w", encoding="utf-8") as json_file:
+            json.dump([asdict(item) for item in results], json_file, indent=2, ensure_ascii=False)
 
     md_lines = [
         "# Эксперимент 6: Сквозная (End-to-End) Монте-Карло верификация полной детекторной головки GE Discovery NM/CT 670 по стандарту NEMA NU-1",
@@ -752,10 +855,12 @@ def run_exp06_nema_detector_head(
         "- **Окружающая среда и полость:** сухой воздух на уровне моря (`Air, Dry (near sea level)`).",
         "- **Защитный кожух (`LeadCasing`):** свинец (`Pb`), габариты $580 \\times 440\\text{ мм}$, толщина стенок $20\\text{ мм}$.",
         "- **Коллиматор (`Parametric` vs `Direct`):** гексагональная решетка каналов GE (`LEHR`, `LEUHR`, `MEGP`, `HEGP`), поле зрения $540 \\times 400\\text{ мм}$.",
-        "- **Сцинтилляционный кристалл (`NaICrystal`):** йодид натрия $\\text{NaI(Tl)}$ (`Sodium Iodide`), толщина $3/8'' = 9.5\\text{ мм}$, зазор за коллиматором $2.0\\text{ мм}$.",
+        "- **Атомная релаксация (`ENDF/B-VIII.0 EADL`):** включена (`enable_atomic_relaxation = True`, `photon_production_cut = 1.0 кэВ`, `min_energy = 1.0 кэВ`) — воспроизводит септальный рентген $\\text{Pb } K/L$ и пик вылета $\\text{I } K\\text{-escape}$ в кристалле.",
+        "- **Сцинтилляционный кристалл (`NaICrystal`):** йодид натрия $\\text{NaI(Tl)}$ (`Sodium Iodide`), толщина $3/8'' = 9.5\\text{ мм}$, алюминиевое окно $2.0\\text{ мм}$.",
         "- **Световод и блок ФЭУ (`PyrexLightguide`):** боросиликатное стекло (`Glass, Borosilicate (Pyrex)`), толщина $76.0\\text{ мм}$ вплотную за кристаллом (формирует физическое обратное комптоновское рассеяние в кристалл).",
-        "- **Тракт позиционирования и спектрометрии Ангера:**",
-        "  - взвешенный по энерговыделению 3D-центроид каждого каскада взаимодействий в кристалле $\\text{NaI(Tl)}$;",
+        "- **Посемейный тракт позиционирования и спектрометрии Ангера (по корню семьи `root_id`):**",
+        "  - суммарное энерговыделение и взвешенный 3D-центроид всей причинной семьи в кристалле $\\text{NaI(Tl)}$ (с корректным перепоглощением $\\text{I } K/L$ внутри вспышки);",
+        "  - отсчет координат смещения PSF строго от первичного распада `root_id`;",
         "  - энергетическое разрешение ФЭУ $9.8\\%$ FWHM на $140.5\\text{ кэВ}$ ($\\propto 1/\\sqrt{E}$), окно фотопика NEMA $\\pm 10\\%$;",
         "  - собственное пространственное разрешение детектора Ангера $R_{\\text{int}}$ ($3.9\\text{ мм}$ на $140.5\\text{ кэВ}$).",
         "",
@@ -783,10 +888,10 @@ def run_exp06_nema_detector_head(
     md_lines.extend(
         [
             "",
-            "## 2. Физическая диагностика взаимодействий внутри кристалла $\\text{NaI(Tl)}$ и световода Pyrex",
+            "## 2. Физическая диагностика взаимодействий внутри кристалла $\\text{NaI(Tl)}$, септальной флуоресценции и световода Pyrex",
             "",
-            "| Коллиматор | Метод | Взаимодействий в $\\text{NaI(Tl)}$ | Событий в фотопике ($\\pm 10\\%$) | Доля фотопика в кристалле, % | Средняя глубина DOI в кристалле, мм | Вклад рассеяния коллиматора в фотопик, % | Доля обратного рассеяния из Pyrex, % | Время счета, с |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| Коллиматор | Метод | Вспышек в $\\text{NaI(Tl)}$ | Событий в фотопике ($\\pm 10\\%$) | Доля фотопика в кристалле, % | Средняя глубина DOI в кристалле, мм | Вклад рассеяния коллиматора в фотопик, % | Доля септальной флуоресценции $\\text{Pb}$ в кристалле / в пике, % | Доля обратного рассеяния из Pyrex, % | Время счета, с |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
     )
 
@@ -797,6 +902,7 @@ def run_exp06_nema_detector_head(
                 f"{run_metrics.photopeak_count:,} | {run_metrics.photopeak_fraction_in_crystal * 100.0:.2f}% | "
                 f"{run_metrics.mean_interaction_depth:.2f} | "
                 f"{run_metrics.collimator_scatter_fraction_in_peak * 100.0:.2f}% | "
+                f"{run_metrics.septal_fluorescence_fraction_in_crystal * 100.0:.2f}% / {run_metrics.septal_fluorescence_fraction_in_peak * 100.0:.2f}% | "
                 f"{run_metrics.pyrex_backscatter_fraction_in_crystal * 100.0:.2f}% | "
                 f"{run_metrics.elapsed_time:.2f} |"
             )

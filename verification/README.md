@@ -16,11 +16,11 @@ verification/
 ├── common/                            # Переиспользуемое ядро для всех доменов верификации
 │   ├── __init__.py
 │   ├── presets.py                     # Пресеты GE Healthcare (LEHR, LEUHR, MEGP, HEGP) и нуклидов
-│   ├── history_classifier.py          # Потоковый классификатор фотонов (Geometric / Septal / Scatter)
+│   ├── history_classifier.py          # Потоковый классификатор фотонов (Geometric / Septal / Scatter / Fluorescence)
 │   ├── scene_builders.py              # Сборщики верификационных сцен без искажений детектора
 │   ├── metrics.py                     # FWHM/FWTM, чувствительность, KS-тест, хи-квадрат, Z-score
 │   ├── scattering_and_stats.py        # Тип эталона A/B/C/D, p-value хи-квадрат (Ленц), Холм–Бонферрони, KN*S, Thomson*F^2
-│   ├── transport_and_telemetry.py     # Связанный цикл транспорта со вторичными частицами, телеметрия и аудит энергии
+│   ├── transport_and_telemetry.py     # Связанный цикл транспорта со вторичными частицами, компактный резолвер root_id и аудит энергии
 │   └── plotting.py                    # Отрисовка 2D/1D PSF, кривых Ангера и бенчмарков (Agg)
 ├── collimators/                       # Домен 1: Параллельные коллиматоры и головка гамма-камеры
 │   ├── __init__.py
@@ -29,8 +29,8 @@ verification/
 │   ├── exp03_anger_distance_curve.py  # Кривые разрешения FWHM(Z) и инвариантности S(Z) по Ангеру
 │   ├── exp04_septal_star_stress.py    # Стресс-тест септального пробоя I-131 («эффект 6-лучевой звезды»)
 │   ├── exp05_speed_benchmark.py       # Бенчмарк скорости счета Parametric vs Direct
-│   └── exp06_nema_detector_head.py    # Сквозная NEMA NU-1 верификация полной головки GE Discovery (NaI + Pyrex)
-├── physics/                           # Домен 2: Физическое ядро, трекинг Вудкока, релаксация и источники
+│   └── exp06_nema_detector_head.py    # Сквозная NEMA NU-1 верификация полной головки GE Discovery (релаксация EADL + сборка по root_id)
+├── physics/                           # Домен 2: Физическое ядро, трекинг Вудкока, релаксация, генеалогия и источники
 │   ├── __init__.py
 │   ├── plotting.py                    # Генерация диагностических графиков физического ядра (Agg)
 │   ├── exp01_cross_sections_and_target_sampling.py     # NIST XCOM (Тип A), скачки McMaster (Тип A), O(1) биннинг, Брэгг и выборка Z
@@ -39,7 +39,8 @@ verification/
 │   ├── exp04_energy_partition_and_atomic_relaxation.py # Krause/Hubbell/Scofield (Тип A), баланс энергии в 2 фотонных режимах, подоболочки EPDL2017 и DFS-каскад EADL
 │   ├── exp05_secondary_source_and_escape_peaks.py      # Вторичный источник, точный ToF, отфильтрованный по генеалогии пик вылета I и рентген Pb
 │   ├── exp06_primary_sources_and_poisson_stream.py     # Таблицы Воза, трапеции, 3D-джиттер, матрица Эйлера, поток Льюиса–Шедлера и Stateful Resume
-│   └── exp07_macroscopic_transport_and_dosimetry.py    # Факторы накопления ANSI/ANS-6.4.3, однократное/полное альбедо и повернутая DoseGridNode
+│   ├── exp07_macroscopic_transport_and_dosimetry.py    # Факторы накопления ANSI/ANS-6.4.3, однократное/полное альбедо и повернутая DoseGridNode
+│   └── exp08_secondary_cascades_and_genealogy_assembly.py # Каскады K->L->M (Krause 1979 + G_K(z)), оракул GenealogyTracker (0 ULP) и рентген LEHR
 └── reports/                           # Автогенерируемые отчеты, JSON-метрики (с provenance) и PNG-графики
     ├── collimators/
     └── physics/
@@ -56,12 +57,13 @@ verification/
    - **EXP-02:** Сверка функции некогерентного рассеяния $S(x, Z)$ с таблицами **Hubbell et al. (1975)** (*J. Phys. Chem. Ref. Data* 4, 471) / **Erratum (1977)** и сверка релятивистского атомного форм-фактора $F(x, Z)$ с таблицами **Hubbell & Øverbø (1979)** (*JPCRD* 8, 69) и **Cromer & Mann (1968)** для $\text{H}, \text{C}, \text{O}, \text{I}, \text{Pb}$.
    - **EXP-04:** Сверка выходов флуоресценции $\omega_K$ ($\text{Ca}, \text{I}, \text{Pb}$) со стандартами **Krause (1979)** и **Hubbell et al. (1994)**, отношений радиационных ширин $K_{\alpha 2}/K_{\alpha 1}$ со **Scofield (1974)** и **Salem et al. (1974)**, а также доли фотоионизации $K$-оболочки $P_K$ выше $K$-края со **Scofield (1973, UCRL-51326)**.
    - **EXP-07:** Сверка факторов накопления поглощенной энергии $B_{\text{en}}(\mu r)$ в воде при $0.500\text{ МэВ}$ со стандартом **ANSI/ANS-6.4.3-1991** (с аналитической поправкой $\sinh(\Delta)/\Delta$ на конечную толщину сферического детекторного слоя $\Delta(\mu r) = \pm 0.20$).
+   - **EXP-08:** Сверка собственного выхода $\omega_{L3}$ и эффективных выходов $\nu_{L1}, \nu_{L2}$ с усилением Костера–Кронига ($\text{I}, \text{W}, \text{Pb}$) с таблицей 3 стандарта **Krause (1979)** (*JPCRD* 8, 307).
 2. **Тип B (`KERNEL_ANALYTIC`) — аналитические интегралы и квадратуры на основе таблиц и параметризаций ядра:**
-   - Аналитические угловые плотности Клейна–Нишины $\times S(x, Z)$ и Томсона $\times F^2(x, Z)$, межузловая проверка правила аддитивности Брэгга в средних геометрических точках $\sqrt{E_i E_{i+1}}$, кусочно-экспоненциальное распределение пробега в дельта-трекинге и теорема Кэмпбелла для среднего числа шагов Вудкока, баллистическое ослабление $\exp(-\sum \mu_i L_i)$, аналитические интегралы выхода $K$-рентгена из пластины ($\text{NaI(Tl)}$, $\text{Pb}$) и однократного альбедо обратного рассеяния $A_N^{(1)}$.
+   - Аналитические угловые плотности Клейна–Нишины $\times S(x, Z)$ и Томсона $\times F^2(x, Z)$, межузловая проверка правила аддитивности Брэгга в средних геометрических точках $\sqrt{E_i E_{i+1}}$, кусочно-экспоненциальное распределение пробега в дельта-трекинге и теорема Кэмпбелла для среднего числа шагов Вудкока, баллистическое ослабление $\exp(-\sum \mu_i L_i)$, аналитические интегралы выхода $K$-рентгена из пластины ($\text{NaI(Tl)}$, $\text{Pb}$), однократного альбедо обратного рассеяния $A_N^{(1)}$ и полином производящей функции вероятностей множественности фотонов $G_K(z)$ на ациклическом графе `EADL` (`EXP-08`).
 3. **Тип C (`SELF_CONSISTENCY`) — точные кинематические, алгебраические и энергетические тождества:**
-   - Паритет $\mathcal{O}(1)$ лог-биннинга и `searchsorted`, сквозной закон сохранения энергии $E_{\text{initial}} \equiv E_{\text{deposited}} + E_{\text{escaped}} + E_{\text{cutoff}}$ с полным транспортом вторичных частиц (`EXP-03`, `EXP-04`, `EXP-05`, `EXP-07`), точная реконструкция азимутального угла $\varphi$ в локальном базисе и изотропия после 25-шаговой цепи рассеяний (`EXP-02`), точное время пролета $t_{\text{child}} = t_{\text{parent}} + L/v$ (`EXP-05`), независимое построение матриц Эйлера $R_z(\alpha) R_y(\beta) R_x(\gamma)$ и пересчет энергии (МэВ) в поглощенную дозу (Гр) (`EXP-06`, `EXP-07`).
-4. **Тип D (`CROSS_IMPLEMENTATION`) — кросс-верификация независимых реализаций трекинга:**
-   - Тройная эквивалентность граничного рейкастинга (`Direct Slabs`), 3D-воксельного трекинга Вудкока (`WoodcockVoxelVolume`) и параметрического трекинга Вудкока (`WoodcockParametricVolume` с `@cfunc`) в 5-слойном гетерогенном фантоме (`Water -> Bone -> Air -> NaI -> Lead`) и на 3D-шахматной решетке $16 \times 16 \times 16$ при косом падении луча (`EXP-03`), а также побитовая и транспортная инвариантность к `batch_capacity` (`64` vs `4096`) и двухэтапному `Stateful Resume` (`EXP-06`).
+   - Паритет $\mathcal{O}(1)$ лог-биннинга и `searchsorted`, сквозной закон сохранения энергии $E_{\text{initial}} \equiv E_{\text{deposited}} + E_{\text{escaped}} + E_{\text{cutoff}}$ с полным транспортом вторичных частиц (`EXP-03`, `EXP-04`, `EXP-05`, `EXP-07`, `EXP-08`), точная реконструкция азимутального угла $\varphi$ в локальном базисе и изотропия после 25-шаговой цепи рассеяний (`EXP-02`), точное время пролета $t_{\text{child}} = t_{\text{parent}} + L/v$ (`EXP-05`), причинная монотонность времён каскада $t_{\text{act}} \le t_K \le t_L \le t_M$ и `0-ULP` инвариантность конвейера `HistoryAssemblerHandler` к дроблению чанков, двухэтапному `Stateful Resume` и режиму совпадений (`EXP-08`), независимое построение матриц Эйлера $R_z(\alpha) R_y(\beta) R_x(\gamma)$ и пересчет энергии (МэВ) в поглощенную дозу (Гр) (`EXP-06`, `EXP-07`).
+4. **Тип D (`CROSS_IMPLEMENTATION`) — кросс-верификация независимых реализаций трекинга и сборки:**
+   - Тройная эквивалентность граничного рейкастинга (`Direct Slabs`), 3D-воксельного трекинга Вудкока (`WoodcockVoxelVolume`) и параметрического трекинга Вудкока (`WoodcockParametricVolume` с `@cfunc`) в 5-слойном гетерогенном фантоме (`Water -> Bone -> Air -> NaI -> Lead`) и на 3D-шахматной решетке $16 \times 16 \times 16$ при косом падении луча (`EXP-03`), побитовая и транспортная инвариантность к `batch_capacity` (`64` vs `4096`) и двухэтапному `Stateful Resume` (`EXP-06`), а также графовый оракул-паритет `GenealogyTracker + HistoryAssemblerHandler` против полного потока `DirectStreamHandler` на 4-поколенной сцене и паритет септальной флуоресценции `DirectParallelCollimator` vs `ParametricParallelCollimator` (`EXP-08`).
 
 ---
 
@@ -69,7 +71,7 @@ verification/
 
 ### Домен `physics` (комплексная верификация физического ядра)
 
-Полный публикационный прогон всех 7 экспериментов с генерацией JSON (с блоком `provenance`), PNG и `SUMMARY_REPORT.md`:
+Полный публикационный прогон всех 8 экспериментов с генерацией JSON (с блоком `provenance`), PNG и `SUMMARY_REPORT.md`:
 ```powershell
 .venv\Scripts\python.exe -m verification.run_verification --domain physics --experiments all
 ```
@@ -81,10 +83,10 @@ verification/
 
 Запуск отдельных экспериментов физического ядра:
 ```powershell
-.venv\Scripts\python.exe -m verification.run_verification --domain physics --experiments exp03 exp05 exp07
+.venv\Scripts\python.exe -m verification.run_verification --domain physics --experiments exp03 exp05 exp08
 ```
 
-Запуск автоматизированного набора `pytest` (включая быстрые прогоны `EXP-01`..`EXP-07` и многосидовый тест статистической устойчивости на 3 независимых сидах):
+Запуск автоматизированного набора `pytest` (включая быстрые прогоны `EXP-01`..`EXP-08` и многосидовый тест статистической устойчивости на 3 независимых сидах):
 ```powershell
 .venv\Scripts\pytest.exe -m verification
 ```

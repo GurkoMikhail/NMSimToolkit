@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import tempfile
 from pathlib import Path
 from typing import Any, Sequence
@@ -23,6 +24,15 @@ from core.materials.materials import Material
 from core.other.typing_definitions import ID
 from core.physics.interaction_buffers import ChunkType
 from core.transport.simulation_managers import SimulationManager
+from verification.common.history_classifier import (
+    CollimatorExitPlaneHandler,
+    PhotonComponent,
+)
+from verification.common.transport_and_telemetry import (
+    audit_manager_telemetry_energy_balance,
+    resolve_compact_family_roots,
+)
+from verification.run_verification import _validate_domain_experiments
 
 
 def _make_init_chunk(pids: Sequence[int], parent_ids: Sequence[int]) -> dict[str, Any]:
@@ -550,6 +560,124 @@ class TestGenealogyTrackerAndAssembler(unittest.TestCase):
 
         collected = set(manager._collect_pending_parent_ids().tolist())
         self.assertEqual(collected, {501, 502})
+
+    def test_compact_family_roots_and_high_offset_energy_audit(self) -> None:
+        """
+        Проверка компактного резолвера корней resolve_compact_family_roots и аудита энергии
+        при гигантском стартовом смещении particle_id_start = 10^12 (без аллокации max_pid + 1).
+        """
+        offset = 10**12
+        # Неотсортированное 4-поколенное дерево: offset+10 -> offset+11 -> offset+12 -> offset+13
+        pids = np.array([offset + 13, offset + 11, offset + 10, offset + 12, offset + 99], dtype=np.int64)
+        parents = np.array([offset + 12, offset + 10, -1, offset + 11, -1], dtype=np.int64)
+        roots = resolve_compact_family_roots(pids, parents)
+        self.assertEqual(
+            roots.tolist(),
+            [offset + 10, offset + 10, offset + 10, offset + 10, offset + 99],
+        )
+
+        # Глубокая перетасованная цепочка из 150 поколений (проверка логарифмического удвоения указателей)
+        chain_depth = 150
+        ordered_chain = np.arange(offset + 1000, offset + 1000 + chain_depth, dtype=np.int64)
+        ordered_parents = np.empty(chain_depth, dtype=np.int64)
+        ordered_parents[0] = -1
+        ordered_parents[1:] = ordered_chain[:-1]
+        perm = np.concatenate(
+            [np.arange(1, chain_depth, 2, dtype=np.int64), np.arange(0, chain_depth, 2, dtype=np.int64)]
+        )[::-1]
+        deep_roots = resolve_compact_family_roots(ordered_chain[perm], ordered_parents[perm])
+        self.assertTrue(np.all(deep_roots == offset + 1000))
+
+        # Аудит сохранения энергии на смещенных ID:
+        # Первичный (offset+10, E=0.140) -> фотоэффект dE=0.065 + вторичный (offset+11, E=0.075), вылетевший наружу;
+        # Первичный (offset+99, E=0.140) -> полное поглощение dE=0.140.
+        initial_states = {
+            "particle_ID": np.array([offset + 10, offset + 11, offset + 99], dtype=np.int64),
+            "parent_ID": np.array([-1, offset + 10, -1], dtype=np.int64),
+            "emission_energy": np.array([0.140, 0.075, 0.140], dtype=np.float64),
+        }
+        interactions = {
+            "particle_ID": np.array([offset + 10, offset + 99], dtype=np.int64),
+            "process_id": np.array([0, 0], dtype=np.int64),
+            "energy_deposit": np.array([0.065, 0.140], dtype=np.float64),
+        }
+        escaped = {
+            "particle_ID": np.array([offset + 11], dtype=np.int64),
+        }
+        audit, max_imb = audit_manager_telemetry_energy_balance(
+            initial_states=initial_states,
+            interactions=interactions,
+            escaped_particles=escaped,
+            total_activations_recorded=1,
+            total_secondary_emitted_count=1,
+            min_energy=1e-3,
+        )
+        self.assertTrue(audit.passed)
+        self.assertLess(max_imb, 1e-15)
+        self.assertAlmostEqual(audit.total_initial_energy, 0.280, places=12)
+        self.assertAlmostEqual(audit.total_deposited_energy, 0.205, places=12)
+        self.assertAlmostEqual(audit.total_escaped_energy, 0.075, places=12)
+
+    def test_collimator_exit_plane_septal_fluorescence_and_root_origin(self) -> None:
+        """
+        Проверка CollimatorExitPlaneHandler: вторичный рентген из септы (parent_ID >= 0)
+        классифицируется как SEPTAL_FLUORESCENCE, а смещение relative_x/y считается от root_id.
+        """
+        handler = CollimatorExitPlaneHandler(
+            z_enter_face=0.0,
+            z_exit_face=35.0,
+            aperture_size_x=100.0,
+            aperture_size_y=100.0,
+            hole_diameter=1.5,
+            septa=0.2,
+            primary_energy=0.1405,
+            total_emitted=10,
+        )
+        # Первичный 100 рожден в источнике (x=5.0, y=-3.0, z=-100.0) и поглощен в септе;
+        # его потомок 101 рожден в септе (x=12.0, y=4.0, z=20.0) с энергией 0.075 МэВ и вышел в (x=15.0, y=7.0, z=35.0).
+        handler.process_chunk({
+            "type": ChunkType.INITIAL_STATES,
+            "data": {
+                "particle_ID": np.array([100, 101], dtype=np.int64),
+                "parent_ID": np.array([-1, 100], dtype=np.int64),
+                "emission_energy": np.array([0.1405, 0.075], dtype=np.float64),
+                "pos_x": np.array([5.0, 12.0], dtype=np.float64),
+                "pos_y": np.array([-3.0, 4.0], dtype=np.float64),
+                "pos_z": np.array([-100.0, 20.0], dtype=np.float64),
+            },
+        })
+        handler.process_chunk({
+            "type": ChunkType.ESCAPED_PARTICLES,
+            "data": {
+                "particle_ID": np.array([101], dtype=np.int64),
+                "pos_x": np.array([15.0], dtype=np.float64),
+                "pos_y": np.array([7.0], dtype=np.float64),
+                "pos_z": np.array([35.0], dtype=np.float64),
+            },
+        })
+        classified = handler.classified_result
+        self.assertEqual(classified.particle_id.tolist(), [101])
+        self.assertEqual(classified.parent_id.tolist(), [100])
+        self.assertEqual(classified.component.tolist(), [int(PhotonComponent.SEPTAL_FLUORESCENCE)])
+        # relative_x = 15.0 - 5.0 = 10.0; relative_y = 7.0 - (-3.0) = 10.0 (от корня 100, а не септы!)
+        self.assertAlmostEqual(float(classified.relative_x[0]), 10.0, places=9)
+        self.assertAlmostEqual(float(classified.relative_y[0]), 10.0, places=9)
+        self.assertAlmostEqual(float(classified.final_energy[0]), 0.075, places=9)
+
+    def test_cli_domain_experiment_validation_fail_fast(self) -> None:
+        """Проверка Fail-Fast валидации аргумента --experiments для доменов collimators и physics."""
+        parser = argparse.ArgumentParser()
+        _validate_domain_experiments(parser, "collimators", {"exp01", "exp06"})
+        _validate_domain_experiments(parser, "physics", {"exp07", "exp08"})
+
+        with self.assertRaises(SystemExit):
+            _validate_domain_experiments(parser, "collimators", {"exp07"})
+        with self.assertRaises(SystemExit):
+            _validate_domain_experiments(parser, "collimators", {"exp08"})
+        with self.assertRaises(SystemExit):
+            _validate_domain_experiments(parser, "all", {"exp08"})
+        with self.assertRaises(SystemExit):
+            _validate_domain_experiments(parser, "physics", {"all", "exp01"})
 
 
 if __name__ == "__main__":

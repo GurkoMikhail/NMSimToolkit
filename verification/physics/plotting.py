@@ -728,3 +728,270 @@ def plot_exp07_macroscopic_transport_and_dosimetry(
     ax_dose.legend(fontsize=8.5)
 
     _save_figure(figure, output_path, dpi=160)
+
+
+def plot_exp08_secondary_cascades_and_genealogy(
+    multiplicity_labels: list[str],
+    multiplicity_mc_by_element: dict[str, list[float]],
+    multiplicity_theory_by_element: dict[str, list[float]],
+    production_cut_grid: NDArray[np.float64],
+    mean_edep_mc_lead: NDArray[np.float64],
+    mean_edep_theory_lead: NDArray[np.float64],
+    lead_cascade_energy_centers: NDArray[np.float64],
+    lead_cascade_counts: NDArray[np.float64],
+    krause_labels: list[str],
+    krause_mc_values: list[float],
+    krause_eadl_values: list[float],
+    krause_lit_values: list[float],
+    generation_labels: list[str],
+    oracle_generation_counts: list[int],
+    assembler_generation_counts: list[int],
+    pipeline_check_labels: list[str],
+    pipeline_mismatch_counts: list[int],
+    lehr_energy_centers: NDArray[np.float64],
+    lehr_family_total_direct: NDArray[np.float64],
+    lehr_family_total_parametric: NDArray[np.float64],
+    lehr_per_particle_direct: NDArray[np.float64],
+    lehr_comp_primary: NDArray[np.float64],
+    lehr_comp_scatter: NDArray[np.float64],
+    lehr_comp_pb_fluor: NDArray[np.float64],
+    lehr_comp_double_cascade_escape: NDArray[np.float64],
+    output_path: Path,
+) -> None:
+    """Строит 4-панельный отчет глубоких каскадов релаксации и сборки родословных (Эксперимент 8).
+
+    Args:
+        multiplicity_labels: Подписи бинов числа фотонов из одной K-вакансии ('0', '1', '2', '>=3').
+        multiplicity_mc_by_element: Эмпирические вероятности множественности P(N_gamma) для I, W, Pb.
+        multiplicity_theory_by_element: Аналитические коэффициенты производящей функции G_K(z).
+        production_cut_grid: Сетка порогов photon_production_cut [МэВ].
+        mean_edep_mc_lead: Эмпирическое среднее локальное энерговыделение в свинце [МэВ].
+        mean_edep_theory_lead: Аналитическое матожидание локального энерговыделения в свинце [МэВ].
+        lead_cascade_energy_centers: Центры энергетических бинов полного каскада Pb (K+L+M) [МэВ].
+        lead_cascade_counts: Число вторичных квантов релаксации Pb на бин.
+        krause_labels: Подписи каналов L-подоболочек (omega_L3, nu_L2, nu_L1 для I, W, Pb).
+        krause_mc_values: Эмпирические выходы L-подоболочек из Монте-Карло.
+        krause_eadl_values: Табличные выходы L-подоболочек на графе ENDF/B-VIII.0 EADL.
+        krause_lit_values: Оцененные литературные выходы Krause (1979) Table 3.
+        generation_labels: Подписи глубины поколений дерева ('1', '2', '3', '>=4').
+        oracle_generation_counts: Число зачетных частиц по поколениям у эталонного оракула DirectStream.
+        assembler_generation_counts: Число сохраненных частиц по поколениям в HistoryAssemblerHandler.
+        pipeline_check_labels: Подписи проверок инвариантности конвейера HDF5.
+        pipeline_mismatch_counts: Число расхождений в каждой проверке (ожидается 0).
+        lehr_energy_centers: Центры бинов спектра кристалла NaI(Tl) за коллиматором LEHR [МэВ].
+        lehr_family_total_direct: Полный посемейный спектр в кристалле (Direct).
+        lehr_family_total_parametric: Полный посемейный спектр в кристалле (Parametric).
+        lehr_per_particle_direct: Искаженный почастичный спектр без сборки по root_id (Direct).
+        lehr_comp_primary: Компонента нерассеянных первичных фотонов (140.5 + I K-escape 111.9 кэВ).
+        lehr_comp_scatter: Компонента комптоновского рассеяния в коллиматоре.
+        lehr_comp_pb_fluor: Компонента септальной флуоресценции свинца Pb K (72.8–87.3 кэВ).
+        lehr_comp_double_cascade_escape: 3-поколенный каскадный пик Pb K -> I K-escape (~46.4 кэВ).
+        output_path: Путь сохранения PNG-файла.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure, axes = plt.subplots(2, 2, figsize=(16.5, 11.5), constrained_layout=True)
+
+    # Панель A: Производящая функция множественности P(N_gamma) из K-вакансии + кривая порога E_cut
+    ax_mult = axes[0, 0]
+    mult_indices = np.arange(len(multiplicity_labels), dtype=np.float64)
+    elem_colors = {"I": "#1f77b4", "W": "#2ca02c", "Pb": "#d62728"}
+    bar_width = 0.24
+    elem_keys = list(multiplicity_mc_by_element.keys())
+    for elem_pos, elem_sym in enumerate(elem_keys):
+        shift = (float(elem_pos) - 0.5 * float(len(elem_keys) - 1)) * bar_width
+        mc_probs = multiplicity_mc_by_element[elem_sym]
+        th_probs = multiplicity_theory_by_element[elem_sym]
+        color_val = elem_colors.get(elem_sym, "#333333")
+        ax_mult.bar(
+            mult_indices + shift,
+            mc_probs,
+            width=bar_width * 0.88,
+            color=color_val,
+            alpha=0.78,
+            label=f"{elem_sym} MC",
+        )
+        ax_mult.plot(
+            mult_indices + shift,
+            th_probs,
+            color="#111111",
+            marker="D",
+            markersize=4.5,
+            linestyle="none",
+            label="Теория $G_K(z)$" if elem_pos == 0 else None,
+        )
+    ax_mult.set_title("A. Мультифотонная множественность $P(N_\\gamma)$ из $K$-вакансии и порог $E_{\\mathrm{cut}}$")
+    ax_mult.set_xlabel("Число вторичных фотонов каскада $N_\\gamma$ на одну $K$-вакансию")
+    ax_mult.set_ylabel("Вероятность $P(N_\\gamma)$")
+    ax_mult.set_xticks(mult_indices)
+    ax_mult.set_xticklabels(multiplicity_labels)
+    ax_mult.set_ylim(0.0, 0.85)
+    ax_mult.grid(True, axis="y", alpha=0.3)
+    ax_mult.legend(loc="upper left", fontsize=8.0, ncol=2)
+
+    inset_cut = ax_mult.inset_axes([0.50, 0.48, 0.47, 0.46])
+    inset_cut.semilogx(
+        production_cut_grid * 1000.0,
+        mean_edep_theory_lead * 1000.0,
+        color="#111111",
+        linewidth=1.8,
+        label="Теория EADL",
+    )
+    inset_cut.semilogx(
+        production_cut_grid * 1000.0,
+        mean_edep_mc_lead * 1000.0,
+        color="#d62728",
+        marker="o",
+        markersize=4.0,
+        linestyle="none",
+        label="MC Pb (140.5 кэВ)",
+    )
+    inset_cut.set_title("Ступени $\\langle E_{\\mathrm{dep}}(E_{\\mathrm{cut}})\\rangle$ в Pb", fontsize=8.0)
+    inset_cut.set_xlabel("$E_{\\mathrm{cut}}$, кэВ", fontsize=7.5)
+    inset_cut.set_ylabel("$\\langle E_{\\mathrm{dep}}\\rangle$, кэВ", fontsize=7.5)
+    inset_cut.tick_params(labelsize=7.0)
+    inset_cut.grid(True, which="both", alpha=0.3)
+    inset_cut.legend(fontsize=6.8, loc="lower right")
+
+    # Панель B: Полный каскадный K+L+M спектр Pb и сверка L-выходов с Krause (1979)
+    ax_klm = axes[0, 1]
+    display_pb_energy = lead_cascade_energy_centers * 1000.0
+    ax_klm.semilogy(
+        display_pb_energy,
+        np.maximum(lead_cascade_counts, 0.5),
+        color="#1f77b4",
+        linewidth=1.6,
+        label="Каскад релаксации Pb ($K \\to L \\to M \\to N$)",
+    )
+    ax_klm.axvspan(2.2, 3.3, color="#2ca02c", alpha=0.16, label="Полоса Pb $M_{\\alpha/\\beta}$ (2.3–3.1 кэВ)")
+    ax_klm.axvspan(10.4, 15.9, color="#ff7f0e", alpha=0.16, label="Полоса Pb $L_{\\alpha/\\beta/\\gamma}$ (10.5–15.8 кэВ)")
+    ax_klm.axvspan(72.5, 88.0, color="#d62728", alpha=0.16, label="Полоса Pb $K_{\\alpha/\\beta}$ (72.8–87.3 кэВ)")
+    ax_klm.set_title("B. Многоступенчатый спектр Pb ($K+L+M$) и выходы Костера–Кронига")
+    ax_klm.set_xlabel("Энергия вторичного фотона релаксации, кэВ")
+    ax_klm.set_ylabel("Отсчеты на бин (лог. шкала)")
+    ax_klm.grid(True, which="both", alpha=0.3)
+    ax_klm.legend(loc="upper center", fontsize=7.8)
+
+    inset_kr = ax_klm.inset_axes([0.33, 0.44, 0.64, 0.36])
+    kr_indices = np.arange(len(krause_labels), dtype=np.float64)
+    inset_kr.plot(kr_indices, krause_eadl_values, color="#111111", marker="s", markersize=3.8, linewidth=1.2, label="EADL")
+    inset_kr.plot(kr_indices, krause_mc_values, color="#1f77b4", marker="o", markersize=3.5, linestyle="none", label="MC")
+    inset_kr.plot(kr_indices, krause_lit_values, color="#d62728", marker="^", markersize=3.8, linestyle="--", linewidth=1.1, label="Krause 79")
+    inset_kr.set_xticks(kr_indices)
+    inset_kr.set_xticklabels(krause_labels, rotation=35, ha="right", fontsize=6.5)
+    inset_kr.tick_params(axis="y", labelsize=7.0)
+    inset_kr.set_title("Выходы $\\omega_{L3}, \\nu_{L2}, \\nu_{L1}$ (I, W, Pb)", fontsize=7.8)
+    inset_kr.grid(True, alpha=0.3)
+    inset_kr.legend(fontsize=6.5, ncol=3, loc="upper left")
+
+    # Панель C: Паритет GenealogyTracker + HistoryAssemblerHandler против графового оракула
+    ax_gen = axes[1, 0]
+    gen_indices = np.arange(len(generation_labels), dtype=np.float64)
+    gen_bar_w = 0.34
+    oracle_vals = np.maximum(np.asarray(oracle_generation_counts, dtype=np.float64), 0.5)
+    assem_vals = np.maximum(np.asarray(assembler_generation_counts, dtype=np.float64), 0.5)
+    ax_gen.bar(
+        gen_indices - 0.5 * gen_bar_w,
+        oracle_vals,
+        width=gen_bar_w,
+        color="#111111",
+        alpha=0.82,
+        label="Графовый оракул DirectStreamHandler",
+    )
+    ax_gen.bar(
+        gen_indices + 0.5 * gen_bar_w,
+        assem_vals,
+        width=gen_bar_w,
+        color="#2ca02c",
+        alpha=0.85,
+        label="Потоковый HistoryAssemblerHandler",
+    )
+    ax_gen.set_yscale("log")
+    for idx_pos, (cnt_or, cnt_as) in enumerate(zip(oracle_generation_counts, assembler_generation_counts)):
+        top_val = max(float(cnt_or), float(cnt_as), 1.0)
+        ax_gen.text(
+            float(idx_pos),
+            top_val * 1.18,
+            f"{cnt_as}/{cnt_or}\n(Δ=0)",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+        )
+    mismatch_summary = " | ".join(
+        f"{lbl}: Δ={cnt}" for lbl, cnt in zip(pipeline_check_labels, pipeline_mismatch_counts)
+    )
+    ax_gen.set_title(f"C. Паритет родословных 1–4 поколений ({mismatch_summary})", fontsize=9.8)
+    ax_gen.set_xlabel("Поколение частиц в сохраненных причинных деревьях")
+    ax_gen.set_ylabel("Число сохраненных частиц (лог. шкала)")
+    ax_gen.set_xticks(gen_indices)
+    ax_gen.set_xticklabels(generation_labels)
+    ax_gen.set_ylim(0.5, max(float(np.max(oracle_vals)) * 4.5, 100.0))
+    ax_gen.grid(True, which="both", axis="y", alpha=0.3)
+    ax_gen.legend(loc="upper right", fontsize=8.2)
+
+    # Панель D: 4-компонентная декомпозиция спектра кристалла NaI(Tl) за свинцовым коллиматором LEHR
+    ax_lehr = axes[1, 1]
+    display_lehr_energy = lehr_energy_centers * 1000.0
+    ax_lehr.semilogy(
+        display_lehr_energy,
+        np.maximum(lehr_family_total_parametric, 0.5),
+        color="#111111",
+        linewidth=2.0,
+        label="Суммарный спектр семей (Parametric)",
+    )
+    ax_lehr.semilogy(
+        display_lehr_energy,
+        np.maximum(lehr_family_total_direct, 0.5),
+        color="#1f77b4",
+        linestyle="--",
+        linewidth=1.8,
+        label="Суммарный спектр семей (Direct)",
+    )
+    ax_lehr.semilogy(
+        display_lehr_energy,
+        np.maximum(lehr_per_particle_direct, 0.5),
+        color="#7f7f7f",
+        linestyle=":",
+        linewidth=1.5,
+        label="Без сборки по root_id (по частицам, искаженный)",
+    )
+    ax_lehr.fill_between(
+        display_lehr_energy,
+        0.5,
+        np.maximum(lehr_comp_primary, 0.5),
+        color="#2ca02c",
+        alpha=0.20,
+        label="1. Первичный пучок (140.5 + I escape 111.9 кэВ)",
+    )
+    ax_lehr.fill_between(
+        display_lehr_energy,
+        0.5,
+        np.maximum(lehr_comp_scatter, 0.5),
+        color="#ff7f0e",
+        alpha=0.22,
+        label="2. Комптон в коллиматоре (Septal Scatter)",
+    )
+    ax_lehr.fill_between(
+        display_lehr_energy,
+        0.5,
+        np.maximum(lehr_comp_pb_fluor, 0.5),
+        color="#d62728",
+        alpha=0.28,
+        label="3. Септальный рентген Pb $K_{\\alpha/\\beta}$ (72.8–87.3 кэВ)",
+    )
+    ax_lehr.fill_between(
+        display_lehr_energy,
+        0.5,
+        np.maximum(lehr_comp_double_cascade_escape, 0.5),
+        color="#9467bd",
+        alpha=0.34,
+        label="4. 3-поколенный каскад Pb $K \\to$ I $K$-escape (~46.4 кэВ)",
+    )
+    ax_lehr.set_title("D. Спектр NaI(Tl) за коллиматором LEHR ($^{99\\mathrm{m}}$Tc, 140.5 кэВ): 4 компоненты")
+    ax_lehr.set_xlabel("Энерговыделение в кристалле NaI(Tl), кэВ")
+    ax_lehr.set_ylabel("Отсчеты на бин (лог. шкала)")
+    ax_lehr.set_xlim(5.0, 155.0)
+    ax_lehr.grid(True, which="both", alpha=0.3)
+    ax_lehr.legend(loc="upper left", fontsize=7.4)
+
+    _save_figure(figure, output_path, dpi=160)

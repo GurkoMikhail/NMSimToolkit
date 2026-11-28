@@ -75,6 +75,7 @@ from verification.common.transport_and_telemetry import (
     EnergyBalanceAudit,
     RecordingTelemetryHandler,
     audit_manager_telemetry_energy_balance,
+    resolve_compact_family_roots,
     run_coupled_transport_loop,
 )
 
@@ -140,6 +141,7 @@ __all__ = [
     "plot_psf_comparison_panel",
     "plot_septal_star_analysis",
     "plot_speed_benchmark",
+    "resolve_compact_family_roots",
     "run_collimator_simulation",
     "run_coupled_transport_loop",
 ]

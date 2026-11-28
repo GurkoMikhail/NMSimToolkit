@@ -694,6 +694,7 @@ def plot_nema_detector_head_panel(
     showcase_label: str,
     photopeak_window_bounds: tuple[float, float],
     output_path: Path,
+    septal_fluorescence_hist_direct: NDArray[np.float64] | None = None,
 ) -> None:
     """Строит 4-панельный отчет сквозной симуляции полной детекторной головки GE Discovery (Эксперимент 6).
 
@@ -714,11 +715,12 @@ def plot_nema_detector_head_panel(
         showcase_label: Название демонстрационного сценария на панелях спектра и профиля.
         photopeak_window_bounds: Границы энергетического окна фотопика (lower, upper) [МэВ].
         output_path: Путь сохранения PNG-файла.
+        septal_fluorescence_hist_direct: Опциональный подспектр септальной флуоресценции Pb K/L (Direct).
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     figure, axes = plt.subplots(2, 2, figsize=(15.0, 11.0), constrained_layout=True)
 
-    # Панель A: Спектр энерговыделений в кристалле NaI(Tl) с обратным рассеянием от Pyrex
+    # Панель A: Посемейный спектр энерговыделений в кристалле NaI(Tl) с септальной флуоресценцией и Pyrex
     ax_spec = axes[0, 0]
     display_energy_axis = energy_bins_centers * 1000.0
     window_low_display = photopeak_window_bounds[0] * 1000.0
@@ -728,7 +730,7 @@ def plot_nema_detector_head_panel(
         energy_hist_parametric,
         color="#1f77b4",
         linewidth=2.0,
-        label="Parametric (Full Head)",
+        label="Parametric (Full Head, Family Sum)",
     )
     ax_spec.plot(
         display_energy_axis,
@@ -736,8 +738,17 @@ def plot_nema_detector_head_panel(
         color="#ff7f0e",
         linestyle="--",
         linewidth=1.8,
-        label="Direct (Full Head)",
+        label="Direct (Full Head, Family Sum)",
     )
+    if septal_fluorescence_hist_direct is not None and np.any(septal_fluorescence_hist_direct > 0.0):
+        ax_spec.fill_between(
+            display_energy_axis,
+            0.0,
+            septal_fluorescence_hist_direct,
+            color="#d62728",
+            alpha=0.25,
+            label="Септальная флуоресценция Pb K/L (Direct)",
+        )
     ax_spec.axvspan(
         window_low_display,
         window_high_display,
