@@ -12,7 +12,8 @@
 verification/
 ├── __init__.py
 ├── README.md                          # Архитектура, карта эталонов A/B/C/D и регламент верификации
-├── run_verification.py                # Единая CLI-точка входа (--domain, --experiments, --quick)
+├── run_verification.py                # Единая CLI-точка входа верификации (--domain, --experiments, --quick)
+├── run_profiling.py                   # Единая CLI-точка входа профилирования (--quick, --phase0-baseline, --reformat-only)
 ├── common/                            # Переиспользуемое ядро для всех доменов верификации
 │   ├── __init__.py
 │   ├── presets.py                     # Пресеты GE Healthcare (LEHR, LEUHR, MEGP, HEGP) и нуклидов
@@ -41,9 +42,21 @@ verification/
 │   ├── exp06_primary_sources_and_poisson_stream.py     # Таблицы Воза, трапеции, 3D-джиттер, матрица Эйлера, поток Льюиса–Шедлера и Stateful Resume
 │   ├── exp07_macroscopic_transport_and_dosimetry.py    # Факторы накопления ANSI/ANS-6.4.3, однократное/полное альбедо и повернутая DoseGridNode
 │   └── exp08_secondary_cascades_and_genealogy_assembly.py # Каскады K->L->M (Krause 1979 + G_K(z)), оракул GenealogyTracker (0 ULP) и рентген LEHR
+├── profiling/                         # Домен 3: Комплексное профилирование производительности и узких мест
+│   ├── __init__.py
+│   ├── workloads.py                   # Эталонные рабочие нагрузки W1 (PointSource), W2 (NEMA Tb-161), W3 (Collimator)
+│   ├── step_profiler.py               # 10-фазная декомпозиция шага переноса и дельты Page Faults
+│   ├── transport_telemetry.py         # Алгоритмические счетчики рейкастинга и дельта-трекинга Вудкока
+│   ├── micro_benchmarks.py            # Изолированные микробенчмарки горячих узлов (M1..M7)
+│   ├── batch_size_benchmark.py        # Исследование стационарной и хвостовой динамики размера ParticleBank
+│   ├── data_handlers_benchmark.py     # Сравнительный бенчмарк обработчиков HDF5, буферов и режимов сжатия
+│   ├── orchestrator_scaling.py        # Масштабируемость пула воркеров Orchestrator и конкуренции за HDF5
+│   ├── cprofile_harness.py            # Двухпоточное профилирование CPython (cProfile + pstats)
+│   └── plotting.py                    # Отрисовка графиков профилирования и масштабируемости (Agg)
 └── reports/                           # Автогенерируемые отчеты, JSON-метрики (с provenance) и PNG-графики
     ├── collimators/
-    └── physics/
+    ├── physics/
+    └── profiling/
 ```
 
 ---
@@ -96,6 +109,20 @@ verification/
 Полный прогон всех 6 экспериментов верификации коллиматоров:
 ```powershell
 .venv\Scripts\python.exe -m verification.run_verification --domain collimators --experiments all
+```
+
+### Домен `profiling` (профилирование производительности и масштабируемости)
+
+Полный прогон профилировочного конвейера с генерацией графиков и аналитического отчета [`PROFILING_REPORT.md`](reports/profiling/PROFILING_REPORT.md):
+```powershell
+.venv\Scripts\python.exe -m verification.run_profiling
+```
+
+Быстрый смоук-прогон (`--quick`), целевой замер базовых метрик Фазы 0 (`--phase0-baseline`) и пересборка отчета из сохраненного JSON (`--reformat-only`):
+```powershell
+.venv\Scripts\python.exe -m verification.run_profiling --quick
+.venv\Scripts\python.exe -m verification.run_profiling --phase0-baseline
+.venv\Scripts\python.exe -m verification.run_profiling --reformat-only
 ```
 
 ---

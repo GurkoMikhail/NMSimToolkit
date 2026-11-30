@@ -219,7 +219,7 @@
 ## 14. $\mathcal{O}(1)$ поиск интервала энергетической сетки для интерполяции макроскопических сечений (двухуровневый лог-индекс) [РЕАЛИЗОВАНО]
 
 ### Статус:
-* **Завершено (Фаза 3 плана [`docs/plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)):**
+* **Завершено (Фаза 3 плана [`docs/archive_drafts/cross_sections_and_source_sampling_plan.md`](archive_drafts/cross_sections_and_source_sampling_plan.md)):**
   1. **Структуры данных и инварианты ([`core/materials/material_bank.py`](../core/materials/material_bank.py)):** в `MaterialPointerDType` добавлено поле `lookup_offset: Index`; в `MaterialBank` добавлены предвычисленные логарифмы сеток и сечений (`physics_log_energy_grid`, `physics_log_lac_table`), плоский массив начальных индексов лог-корзин `lookup_bin_start` длины `num_scene_materials * lookup_num_bins` и скалярные параметры индекса (`lookup_log_e_min`, `lookup_inv_dlog_e`, `lookup_num_bins = 512`, `lookup_max_advance`); в `MaterialBank._validate()` реализована проверка форм/типов всех буферов, границ указателей, а также положительности и монотонности `physics_energy_grid` и `lookup_bin_start` внутри каждого материала.
   2. **Построение индекса и контроль `lookup_max_advance` ([`core/physics/physics_compiler.py`](../core/physics/physics_compiler.py)):** в `PhysicsCompiler._build_material_bank` формируются 512 равномерных по $\ln E$ корзин в диапазоне `[E_min, E_max]`, вычисляются `bin_start[b] = searchsorted(grid, E_b, side='right') - 1` с IEEE 754 `nextafter`-защитой от перескока границ корзин при округлении плавающей точки и контролируется жесткое предусловие `lookup_max_advance <= max_allowed_advance` (`MAX_LOOKUP_ADVANCE_LIMIT = 16`, на таблицах NIST XCOM `lookup_max_advance <= 5`).
   3. **Ядра поиска интервала и интерполяции сечений ([`core/physics/physics_kernels.py`](../core/physics/physics_kernels.py), [`core/transport/transport_kernels.py`](../core/transport/transport_kernels.py)):** реализованы `@njit(cache=True, inline='always')` функции `_compute_log_energy_and_bin`, `_locate_row_with_linear`, `_locate_row` и `_get_macroscopic_cross_sections`, обеспечивающие побитовое совпадение (`0 ULP`) с эталонным `np.searchsorted(..., side='right')` на всех 12 материалах базы данных, узлах сеток, парах/тройках краев поглощения, окрестностях $\pm 1\text{ ULP}$ и произвольных энергиях; за счет доминирования цикла `while` на верхнем уровне CFG и развернутой интерполяции без вложенного цикла `for` проход `RefCountPrunePass` в Numba полностью устраняет внутренние атомарные операции `NRT_incref`/`NRT_decref` в горячем цикле (`M1a`: `94.00 -> 47.66 нс/запрос`, ускорение `1.97x`; `M1b`: `191.91 -> 77.59 нс/шаг`, ускорение `2.47x`; доля `P5_Woodcock_Transport` на `W3`: `8.73%`).
@@ -229,7 +229,7 @@
 ## 15. Генерация первичных частиц: Vose's Alias, `@njit`-инжектор и пуассоновский поток распадов [РЕАЛИЗОВАНО]
 
 ### Статус:
-* **Завершено (Фазы 4–5 плана [`docs/plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)):**
+* **Завершено (Фазы 4–5 плана [`docs/archive_drafts/cross_sections_and_source_sampling_plan.md`](archive_drafts/cross_sections_and_source_sampling_plan.md)):**
   1. **Таблицы Воза и компактный `SourceBuffer` ([`core/source/alias_tables.py`](../core/source/alias_tables.py), [`core/source/sources.py`](../core/source/sources.py), [`core/source/source_buffer.py`](../core/source/source_buffer.py), [`core/source/source_compiler.py`](../core/source/source_compiler.py)):** реализовано построение таблиц псевдонимов Уокера–Воза `build_alias_tables` за $\mathcal{O}(K)$ (`prob: float64`, `alias: int32`) для воксельных распределений и энергетических спектров, хранение разреженных ненулевых вокселей в виде плоских индексов `int32` и компиляция всех активных источников сцены в единый иммутабельный `NamedTuple` `SourceBuffer`.
   2. **Zero-Allocation `@njit`-ядра выборки и пуассоновского потока ([`core/source/source_kernels.py`](../core/source/source_kernels.py)):** реализованы примитивы `_sample_alias`, `_sample_voxel_position`, `_sample_isotropic_direction`, `_sample_cone_direction`, `_write_primary`, `_emit_primary_from_source` и пуассоновское ядро `inject_poisson_sources_kernel` с прореживанием Льюиса–Шедлера ($A_{\max} = \sum_s A_s(t_{\text{ref}})$), проверкой наличия свободного слота в `ParticleBank` до обращения к ГСЧ, сохранением отложенного кандидата `pending_arrival_time` при достижении $t \ge \text{stop\_time}$ и точной обрезкой по `stop_time`.
   3. **Единый ГСЧ симуляции и бесшовный досчёт ([`core/transport/simulation_managers.py`](../core/transport/simulation_managers.py), [`core/data/data_manager.py`](../core/data/data_manager.py), [`core/data/metadata_collector.py`](../core/data/metadata_collector.py), [`core/config/simulation_worker.py`](../core/config/simulation_worker.py)):** в `SimulationManager` используется единый генератор `self.rng` (`self.rng_ctx`) на весь поток симуляции (и для `inject_poisson_sources_kernel`, и для `ParticlePropagator`), добавлен параметр `batch_capacity`, полностью удалены `_calculate_time_step` (метод Ньютона), `_distribute_quotas`, `MIN_TIME_STEP`, блочные методы `generate_*` и поле `Source.rng`; в паспортах задач HDF5 `/metadata/tasks/task_{id}` сохраняются и валидируются при досчёте единый `rng_state`, `t_ref`, `t_last`, `pending_arrival_time`, `batch_capacity`, что гарантирует побитовую независимость прямого потока `InitialState` от `batch_capacity` и побитовую идентичность `[0, T_1] + [T_1, T_2] ≡ [0, T_2]`.
@@ -381,7 +381,7 @@
    * Все последующие пункты сопровождаются A/B-замером на том же стенде.
 2. **[ВЫПОЛНЕНО] Декларативная подписка на `ChunkType(Enum)`, унификация `TelemetryBuffer` и `@njit`-буферизация с контролем переполнения (`460fbf4`, `9689ea6`, `f1da1f1`):**
    * Введены перечисление [`ChunkType`](../core/physics/interaction_buffers.py#L15-L23) (`INITIAL_STATES`, `INTERACTIONS`, `DEAD_PARTICLES`, `ESCAPED_PARTICLES`), канонический причинно-следственный порядок каналов [`TELEMETRY_ORDER`](../core/physics/interaction_buffers.py#L25-L30) (`INITIAL_STATES -> INTERACTIONS -> ESCAPED_PARTICLES -> DEAD_PARTICLES`) и протокол [`TelemetryBuffer`](../core/physics/interaction_buffers.py#L36-L54) с единым методом `flush(clear=True)` и свойством `is_enabled`. В [`BaseDataHandler`](../core/data/data_handlers.py) введено свойство `consumed_chunk_types: FrozenSet[ChunkType]`, а [`DataManager`](../core/data/data_manager.py) предвычисляет таблицу маршрутизации `Dict[ChunkType, Tuple[BaseDataHandler, ...]]`.
-   * Из [`ParticleBank`](../core/particles/particles.py) и [`InitialState`](../core/particles/initial_state.py) удален телеметрический признак `has_interacted`; [`EscapedParticlesBuffer`](../core/physics/interaction_buffers.py) минимизирован до `(particle_ID, position)`. В рамках [`docs/plans/physics_core_refinement_plan.md`](plans/physics_core_refinement_plan.md) прежняя эвристика сравнения направления/энергии `_is_uncollided` заменена явным булевым флагом `KinematicState.is_uncollided`, а питоновская фаза инвалидации и записи выбывших частиц консолидирована в единое `@njit`-ядро [`finalize_step_kernel`](../core/transport/transport_kernels.py).
+   * Из [`ParticleBank`](../core/particles/particles.py) и [`InitialState`](../core/particles/initial_state.py) удален телеметрический признак `has_interacted`; [`EscapedParticlesBuffer`](../core/physics/interaction_buffers.py) минимизирован до `(particle_ID, position)`. В рамках [`docs/archive_drafts/physics_core_refinement_plan.md`](archive_drafts/physics_core_refinement_plan.md) прежняя эвристика сравнения направления/энергии `_is_uncollided` заменена явным булевым флагом `KinematicState.is_uncollided`, а питоновская фаза инвалидации и записи выбывших частиц консолидирована в единое `@njit`-ядро [`finalize_step_kernel`](../core/transport/transport_kernels.py).
    * Через фабрику [`SimulationDataBuffer.allocate_for(capacity, enabled)`](../core/physics/interaction_buffers.py#L448-L459) неподписанным каналам выделяется `capacity == 0` без затрат памяти и записи в `@njit`-ядрах (с полным сохранением потока ГСЧ в `_sample_Z_scalar`). Во всех `@njit`-ядрах записи (`_write_single_initial_state`, `_push_to_dead_particles_kernel`, `_push_to_escaped_particles_kernel`, `_push_to_interaction_buffer`) кольцевой оператор `% capacity` заменен на линейный инкремент курсора с граничной отсечкой `idx >= capacity`.
    * В [`SimulationManager`](../core/transport/simulation_managers.py) внедрены предусловие шага [`_ensure_step_capacity`](../core/transport/simulation_managers.py#L236-L242) (каскадный сброс [`_flush_through`](../core/transport/simulation_managers.py#L222-L227) в порядке `TELEMETRY_ORDER`), постусловие [`_check_no_overflow`](../core/transport/simulation_managers.py#L244-L252) (строгий `RuntimeError`), кооперативная отправка в очередь [`_put_to_queue`](../core/transport/simulation_managers.py#L195-L207) с таймаутом и проверкой `is_stopped`, а также устранены избыточные сканирования `bank.state.is_active` в `SimulationManager`, `ParticlePropagator.step` и `Source.inject`. По замерам `PROFILING_REPORT.md` доля буферного управления в `cProfile` снижена до **`1.3% – 2.4%`**, а доля фазы `P9_Invalidation_Escaped` — до **`2.0% – 2.8%`**.
 3. **[ВЫПОЛНЕНО] Устранение крупных временных аллокаций на шаге (реализация пп. 15 и 23.2):**
@@ -402,7 +402,7 @@
 ## 26. Перегенерация таблиц NIST XCOM с краями поглощения и согласование энергетического диапазона [РЕАЛИЗОВАНО]
 
 ### Статус:
-* **Завершено (Фаза 1 плана [`docs/plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)):**
+* **Завершено (Фаза 1 плана [`docs/archive_drafts/cross_sections_and_source_sampling_plan.md`](archive_drafts/cross_sections_and_source_sampling_plan.md)):**
   1. **Воспроизводимый генератор и новая схема HDF5 (`tables/scripts/generate_nist_xcom_mac.py`, `tables/NIST XCOM Elements MAC.h5`):** реализован прямой парсер официального веб-сервиса NIST XCOM v3.1 (`https://physics.nist.gov/cgi-bin/Xcom/xcom3_1`, флаг `--fetch-nist`), таблица перегенерирована на родной стандартной сетке NIST XCOM v3.1 (`1 кэВ – 20 МэВ`, `46` базовых регулярных узлов + пары узлов краев поглощения $(E_{\text{edge}}, \mu^-), (E_{\text{edge}}, \mu^+)$, всего `46–76` узлов на элемент), добавлены подгруппы `/<Element>/Edges/energy` и `/<Element>/Edges/label` (`K`, `L1..L3`, `M1..M5`, `N1..N3`) и атрибуты файла (актуализировано до `schema_version = "2.2"` с добавлением релаксации `EADL` и парциальных долей подоболочек `EPDL2017`).
   2. **Валидация схемы и смешивание материалов ([`core/materials/attenuation_database.py`](../core/materials/attenuation_database.py)):** в `AttenuationDataBase._load_elements_MAC` реализована Fail-Fast проверка монотонности, наличия `Edges` и строгого скачка фотоэффекта вверх на краях поглощения; в `_add_material` удален мертвый сдвиг `-1 эВ`, регулярные узлы дедуплицируются при сохранении краев элементов, а интерполяция каждого элемента выполняется кусочно в координатах $(\ln E, \ln(\mu/\rho))$ с учетом односторонних пределов на краях.
   3. **Кусочная log-log интерполяция и контроль диапазона ([`core/materials/attenuation_functions.py`](../core/materials/attenuation_functions.py), [`core/physics/physics_compiler.py`](../core/physics/physics_compiler.py), [`core/physics/physics_kernels.py`](../core/physics/physics_kernels.py), [`core/physics/processes.py`](../core/physics/processes.py), [`gui/viewport_3d/material_palette.py`](../gui/viewport_3d/material_palette.py)):** `AttenuationFunction` и `_get_macroscopic_cross_sections` переведены на кусочную log-log интерполяцию с право-непрерывным выбором ветви на краях (`searchsorted(..., side='right')`), `_build_material_bank` копирует узлы `attenuation_function[material]` напрямую по индексам без повторной интерполяции, а `PhysicsCompiler.compile_scene` проверяет вхождение всех спектральных линий источников в рабочий диапазон `[E_min, E_max]`.
@@ -412,7 +412,7 @@
 ## 27. Выбор элемента-мишени взаимодействия по парциальным сечениям процесса [РЕАЛИЗОВАНО]
 
 ### Статус:
-* **Завершено (Фаза 2 плана [`docs/plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)):**
+* **Завершено (Фаза 2 плана [`docs/archive_drafts/cross_sections_and_source_sampling_plan.md`](archive_drafts/cross_sections_and_source_sampling_plan.md)):**
   1. **Предрасчет нормированных парциальных долей на сетке `MaterialBank` ([`core/physics/physics_buffer.py`](../core/physics/physics_buffer.py), [`core/physics/physics_compiler.py`](../core/physics/physics_compiler.py)):** устаревшее одномерное поле статических массовых долей в `ElementCSR` заменено трехмерной таблицей `element_partial_fractions` формы `(num_grid_rows, num_processes, max_elements)` с нормированными парциальными долями элементов $w_{p,i}(E_k) = \mu_{p,i}(E_k) / \mu_p(E_k)$ в порядке `element_Z`, вычисляемыми в `PhysicsCompiler._build_element_csr` непосредственно на финальной сетке `MaterialBank` с учетом односторонних пределов на парах узлов краев поглощения и Fail-Fast контролем инварианта суммы вкладов с относительной погрешностью `≤ 1e-12`.
   2. **Выбор $Z$ во всех процессах и индексация по `process_col_idx` ([`core/physics/physics_kernels.py`](../core/physics/physics_kernels.py), [`core/physics/processes_kernels.py`](../core/physics/processes_kernels.py), [`core/physics/processes.py`](../core/physics/processes.py), [`core/transport/propagator.py`](../core/transport/propagator.py)):** функция `_sample_Z_scalar(mat_id, process_col_idx, row, fraction, physics_buffer, rng_ctx)` выполняет линейную интерполяцию нормированных парциальных долей по найденным в `_locate_energy_interval` значениям `(row, fraction)` без вызовов `exp` (и без потребления случайных чисел для однокомпонентных материалов `count == 1`); во все три ядра (`PhotoelectricEffect`, `ComptonScattering`, `CoherentScattering`) передается порядковый индекс столбца процесса `process_col_idx`, а в `_photoelectric_device_func` выбор $Z$ выполняется до обнуления энергии фотона.
 
@@ -421,7 +421,7 @@
 ## 28. Атомная релаксация после фотоэффекта: выбор оболочки и специализированный вторичный источник характеристической флуоресценции [РЕАЛИЗОВАНО — см. Раздел 31]
 
 ### Статус:
-* **Завершено:** Полностью реализовано и верифицировано в рамках Фаз 2–4 плана [`docs/plans/composable_sources_and_secondary_radiation_plan.md`](plans/composable_sources_and_secondary_radiation_plan.md) (см. подробное описание в Разделе 31).
+* **Завершено:** Полностью реализовано и верифицировано в рамках Фаз 2–4 плана [`docs/archive_drafts/composable_sources_and_secondary_radiation_plan.md`](archive_drafts/composable_sources_and_secondary_radiation_plan.md) (см. подробное описание в Разделе 31).
 
 ---
 
@@ -439,7 +439,7 @@
 2. Покрыть откат тестом: инъекция `OSError` на записи второго поля группы, затем успешный ретрай и проверка равенства длин всех полей.
 
 ### План реализации:
-* Доработка `DatasetWriteBuffer.write_full_chunks` / `write_all` (откат `resize` по `try/finally`) и тест в `tests/data/test_dataset_write_buffer.py`; выполняется отдельной задачей после этапов 1–4 плана [`docs/plans/data_manager_write_buffer_plan.md`](plans/data_manager_write_buffer_plan.md).
+* Доработка `DatasetWriteBuffer.write_full_chunks` / `write_all` (откат `resize` по `try/finally`) и тест в `tests/data/test_dataset_write_buffer.py`; выполняется отдельной задачей после этапов 1–4 плана [`docs/archive_drafts/data_manager_write_buffer_plan.md`](archive_drafts/data_manager_write_buffer_plan.md).
 
 ---
 
@@ -463,7 +463,7 @@
 ## 31. Композиционная архитектура источников частиц, распределение переданной энергии и модель вторичного излучения (`SecondarySource`) [РЕАЛИЗОВАНО]
 
 ### Статус:
-* **Завершено (Фазы 1–4 плана [`docs/plans/composable_sources_and_secondary_radiation_plan.md`](plans/composable_sources_and_secondary_radiation_plan.md)):**
+* **Завершено (Фазы 1–4 плана [`docs/archive_drafts/composable_sources_and_secondary_radiation_plan.md`](archive_drafts/composable_sources_and_secondary_radiation_plan.md)):**
   1. **Композиционная модель `Source(CompositeNode)` и уплощенный `SourceBuffer` ([`core/source/sources.py`](../core/source/sources.py), [`core/source/source_buffer.py`](../core/source/source_buffer.py), [`core/source/source_compiler.py`](../core/source/source_compiler.py), [`core/source/source_kernels.py`](../core/source/source_kernels.py)):**
      * Устранено наследование `PointSource(Source)` и `ConePointSource(PointSource)`; внедрены ортогональные компоненты `SpatialDistribution` (`PointDistribution` с `0 байт` воксельных таблиц и опциональным `cell_jitter`, `VoxelDistribution`), `RadiationChannel(species, spectrum, angular, branching_ratio)`, `EnergySpectrum` (`DiscreteSpectrum`, `ContinuousSpectrum` с $\mathcal{O}(1)$ выборкой трапеций по таблицам Воза) и `AngularDistribution` (`IsotropicAngular`, `ConeAngular`).
      * В `InitialState`, `InitialStateBuffer` и выходную HDF5-схему `initial_states` добавлено каноническое поле генеалогии `parent_ID: NDArray[ID]` (`-1` для первичных частиц).
@@ -482,7 +482,7 @@
 ## 32. Доплеровское уширение комптоновского рассеяния, транспорт заряженных частиц ($e^\pm$) и процесс рождения электрон-позитронных пар
 
 > **Статус: в бэклоге (перспективное расширение физической модели).**
-> *(Примечание: многоступенчатый DFS-каскад атомной релаксации $K \to L \to M \to N$, табличный выбор подоболочек `EPDL2017`, `Fail-Fast`-запрет нефотонного транспорта и предупреждение о пороге $1.022\text{ МэВ}$ реализованы в рамках [`docs/plans/physics_core_refinement_plan.md`](plans/physics_core_refinement_plan.md), Фазы 1–2; неиспользуемая заглушка `PairProduction` удалена в Фазе 5).*
+> *(Примечание: многоступенчатый DFS-каскад атомной релаксации $K \to L \to M \to N$, табличный выбор подоболочек `EPDL2017`, `Fail-Fast`-запрет нефотонного транспорта и предупреждение о пороге $1.022\text{ МэВ}$ реализованы в рамках [`docs/archive_drafts/physics_core_refinement_plan.md`](archive_drafts/physics_core_refinement_plan.md), Фазы 1–2; неиспользуемая заглушка `PairProduction` удалена в Фазе 5).*
 
 ### Суть проблемы и текущие ограничения:
 1. **Двухчастичная кинематика энергии отдачи в комптоновском рассеянии (без доплеровского уширения):**
@@ -573,3 +573,86 @@
 1. Подписать `GuiStreamDataHandler` на регистрацию связей `(particle_ID, parent_ID)` из `ChunkType.INITIAL_STATES` через экземпляр `GenealogyTracker` (даже если визуализация 3D-треков отключена или усечена лимитом `max_tracks_per_batch`) и передавать `pending_parent_ids` при обработке `ChunkType.DEAD_PARTICLES`.
 2. Агрегировать энерговыделение $E_{\text{sum}}$ и взвешенные координаты $(w_x, w_y)$ в кристалле по ключу `(family_root_id, det_idx)`, коммитя итоговый импульс в `_projection_array` и кольцевой буфер спектра только после полного завершения всех участников семьи (`ready_roots`).
 3. Покрыть тестом в [`tests/data/test_data_handlers.py`](../tests/data/test_data_handlers.py) сценарий фотоэффекта с перепоглощением флуоресцентного кванта иода в том же кристалле (проверка формирования ровно одного отсчёта суммарной энергии $E_0$ в проекции и спектре) и сценарий вылета флуоресцентного кванта из кристалла (формирование отсчёта пика вылета $E_0 - E_{K\alpha}$).
+
+---
+
+## 37. Программа внешней кросс-кодовой верификации фотонного ядра (`AAPM TG-195`, ядра Berger/MIRD) и синхронизация генеалогии на шве с `NMSpectToolkit`
+
+> **Статус: в бэклоге.**
+
+### Суть проблемы и текущие ограничения:
+* Существующий пакет [`verification/`](../verification/README.md) (`EXP-01..08` в `physics/` и `EXP-01..06` в `collimators/`) проверяет микрофизику против первичных табличных стандартов (`NIST XCOM`, `EPDL2017`, `EADL`, `Hubbell`, `Krause`, `ANSI/ANS-6.4.3-1991`) и паспорта головки GE Discovery (`NEMA NU-1` в воздухе), однако пока не включает ни одной прямой перекрёстной сверки (**Code-to-Code Intercomparison**) с внешними эталонными МК-кодами (`Geant4/GATE`, `PENELOPE`, `SIMIND`, `EGSnrc`) и количественной карты границ применимости текущих модельных допущений (отсутствие доплеровского уширения Комптона и приближение локального поглощения электронов CPE).
+* На межпакетном шве `NMSimToolkit -> HDF5 -> NMSpectToolkit` сцинтилляционная агрегация и подсчёт кратности рассеяния в `NMSpectToolkit` опираются на индивидуальный `particle_ID` без разрешения дерева `/initial_states/parent_ID -> root_id`, что при включённой атомной релаксации (`enable_atomic_relaxation=True`) дробит перепоглощённые в кристалле каскадные рентгеновские кванты на отдельные ложные импульсы.
+
+### Принятое архитектурное направление:
+* Расширить пакет `verification/` эталонными международными кросс-кодовыми бенчмарками на текущем фотонном ядре без изменения его физической модели, численно задокументировать пороги применимости приближений CPE и бездоплеровского Комптона, а также зафиксировать сквозной интеграционный тест причинного контракта HDF5 со смежным пакетом `NMSpectToolkit`.
+
+### Пошаговый план будущей реализации:
+1. **Синхронизация причинного шва `NMSimToolkit <-> NMSpectToolkit`:**
+   * Обеспечить группировку микроскопических актов и наследование `scattering_order` в конвейере постобработки по корню семьи `root_id` (с разделением задержанных изомерных переходов по разрешающему окну времени детектора) и проверить `0` расхождений площадей фотопика и пика вылета иода относительно `verification/physics/exp08_secondary_cascades_and_genealogy_assembly.py`.
+2. **Международный бенчмарк `AAPM Task Group 195` (Cases 1–5):**
+   * Реализовать в `verification/` сценарии отчёта AAPM TG-195 (*Med. Phys.* 42, 2015) для транспорта фотонов `10–150 кэВ` (фильтрация, полупространственный и воксельный фантомы, угловое рассеяние, КТ-фантом) со сверкой против опубликованных эталонных таблиц `Geant4`, `PENELOPE`, `EGSnrc` и `MCNP`.
+3. **Сферические точечные дозовые ядра (Berger / MIRD) и количественный аудит приближений:**
+   * Расширить `EXP-07` на сетку энергий ядерной медицины (`20, 30, 70, 140.5, 245, 364.5, 511 кэВ`) до глубин `10–15 MFP` в воде и на границах `Water -> Lung -> Cortical Bone`;
+   * Численно определить границы размеров вокселя/кристалла и энергий, при которых погрешность отсутствия доплеровского уширения Комптона и утечки вторичных электронов остаётся ниже `1%`.
+4. **Сквозная системная сверка ОФЭКТ (`NMSimToolkit + NMSpectToolkit` vs `SIMIND` / `GATE` / `PyTomography`):**
+   * Провести перекрёстную валидацию аппаратурных спектров, оценки рассеяния `DEW/TEW`, полного набора метрик **NEMA NU 1** (включая разрешение с рассеянием и кривую скорости счёта при добавлении мёртвого времени и межисторийного pile-up в `NMSpectToolkit`) и коэффициентов восстановления контраста (`CRC`) в фантоме **NEMA IEC** для $^{99\text{m}}\text{Tc}$, $^{161}\text{Tb}$, $^{177}\text{Lu}$ и $^{131}\text{I}$.
+
+---
+
+## 38. Справочная ядерно-физическая база радиоактивных распадов (`ICRP Publication 107 / ENSDF`) и каскадных совпадений
+
+> **Статус: в бэклоге.**
+
+### Суть проблемы и текущие ограничения:
+* В текущей композиционной модели [`Source`](../core/source/sources.py) энергетические линии дискретных и непрерывных спектров задаются вручную в конфигурации YAML, а [`SourceMetadataConfig`](../core/config/models.py) хранит только строковое имя радионуклида для паспорта исследования.
+* Ручное задание спектра подвержено ошибкам при работе со сложными схемами распада тераностических и позитронных изотопов ($^{161}\text{Tb}$, $^{177}\text{Lu}$, $^{123}\text{I}$, $^{111}\text{In}$, $^{131}\text{I}$, $^{68}\text{Ga}$, $^{82}\text{Rb}$, $^{124}\text{I}$), содержащих десятки слабых высокоэнергетических $\gamma$-линий (критичных для септального пробоя), рентгеновские серии электронного захвата и внутренней конверсии, а также коррелированные каскадные кванты (*prompt / true coincidence summing*).
+
+### Принятое архитектурное направление:
+* Сформировать в `tables/` компактную HDF5-базу ядерных схем распада клинических радионуклидов на основе стандарта **ICRP Publication 107** / **ENSDF** и реализовать фабрику/компилятор каналов эмиссии с поддержкой каскадной множественности на один акт распада.
+
+### Пошаговый план будущей реализации:
+1. Подготовить воспроизводимый скрипт генерации `tables/ICRP107_Radionuclides.h5` (периоды полураспада $T_{1/2}$, выходы и энергии $\gamma$- и $X$-линий, табличные $\beta^\pm$-спектры с кулоновской функцией Ферми и схемы совпадений каскадных переходов).
+2. Поддержать декларативное создание `RadiationChannel` из эталонной записи нуклида (с сохранением детерминированного `Roundtrip`-инварианта при экспорте конфигурации).
+3. Верифицировать интегральный энергетический выход на распад ($\text{МэВ} / (\text{Бк}\cdot\text{с})$) и спектры эмиссии 25–30 медицинских нуклидов против таблиц **ICRP-107** с относительным допуском `< 0.1%`.
+
+---
+
+## 39. Несмещённые методы понижения дисперсии (`VRT`) и домен статистической верификации весов (`verification/vrt/`)
+
+> **Статус: в бэклоге.**
+
+### Суть проблемы и текущие ограничения:
+* Расчётное ядро использует строго аналоговый метод Монте-Карло (статистический вес всех частиц неявно равен $w \equiv 1$). При моделировании клинической ОФЭКТ с параллельными или пинхол-коллиматорами геометрическая эффективность апертуры составляет $\sim 10^{-4}$, вследствие чего $> 99.98\%$ историй поглощаются в кожухе, септах или вылетают мимо детектора.
+* В специализированных кодах ядерной медицины (`SIMIND`, `SimSET`) ускорение счёта проекций на $2\text{–}4$ порядка достигается за счёт методов понижения дисперсии (Forced Detection, Angular Forcing, Splitting, Russian Roulette), однако в парадигме **Zero-Compromise Physics** любое введение весов допустимо исключительно при строгой математической несмещённости оценки.
+
+### Принятое архитектурное направление:
+* Ввести опциональную поддержку статистического веса частицы `weight: float64` в SoA-структурах транспорта и выходной схеме HDF5 (для прозрачного учёта весов в `DoseMapHandler` и пакете постобработки `NMSpectToolkit`) и сопроводить каждый алгоритм `VRT` выделенным доменом математической верификации `verification/vrt/`.
+
+### Пошаговый план будущей реализации:
+1. Добавить поле `weight` в банк частиц и буферы телеметрии (со значением `1.0` в аналоговом режиме) и реализовать базовые несмещённые механизмы `Angular Forcing` / `Forced Detection` на апертуру детектора с контролем нижней границы веса через `Russian Roulette`.
+2. Реализовать в `verification/vrt/` строгий верификационный стенд против эталонного аналогового МК:
+   * Повоксельная и поспектральная проверка равенства первого момента (среднего отклика во всех энергетических окнах и компонентах ФРТ) по критериям $\chi^2$ и $Z$-score с контролем Холма–Бонферрони;
+   * Расчёт несмещённой выборочной дисперсии строго по независимым корням первичных семей (`root_id`), контроль отсутствия вырожденных весов ($w \gg 1$) и замер реального выигрыша добротности $\text{FOM} = 1 / (\sigma^2 \cdot T_{\text{CPU}})$.
+
+---
+
+## 40. Расчётный контур позитронно-эмиссионной томографии (`ПЭТ / TOF-ПЭТ`) и валидация по стандарту `NEMA NU 2-2018`
+
+> **Статус: в бэклоге.**
+
+### Суть проблемы и текущие ограничения:
+* Поддержка ПЭТ в текущей версии ограничена структурным каркасом [`PetScanner(CompositeNode)`](../core/geometry/pet_scanners.py), манипулятором GUI и 64-битной маской сработавших детекторов `hit_mask` в [`GenealogyTracker`](../core/data/genealogy_tracker.py).
+* Отсутствуют физическая генерация аннигиляционных пар $2 \times 0.511\text{ МэВ}$ с учётом пробега позитрона и угловой неколлинеарности, параметризованная геометрия блочно-кольцевых кристаллов (`LSO`/`LYSO`/`BGO`), конфигурационная схема `PetScannerConfig` и конвейер сортировки совпадений (`CoincidenceSorter`).
+
+### Принятое архитектурное направление:
+* Реализовать ПЭТ-моделирование в две согласованные фазы без блокировки на полный транспорт заряженных частиц Класса II: на первом этапе внедрить валидированный параметрический источник аннигиляции (подход `SimSET`) и блочно-кольцевую геометрию кристаллов в `NMSimToolkit` в связке с потоковым сортировщиком совпадений и TOF-обработкой на уровне Digitizer, а после реализации раздела 32.2 дополнить его прямым шаговым трекингом позитронов в гетерогенных средах (*shine-through* на границе ткань/лёгкое).
+
+### Пошаговый план будущей реализации:
+1. **Аннигиляционный источник и геометрия колец в `NMSimToolkit`:**
+   * Реализовать генерацию парных аннигиляционных квантов `511 кэВ` с изотоп-специфичными профилями пробега позитрона ($^{18}\text{F}$, $^{11}\text{C}$, $^{15}\text{O}$, $^{68}\text{Ga}$, $^{82}\text{Rb}$), гауссовой/двухгауссовой неколлинеарностью ($\text{FWHM} \approx 0.5^\circ$ в воде) и единым `root_id` акта распада (включая каскадные $\gamma$-кванты нечистых $\beta^+$-излучателей);
+   * Довести `PetScanner` до полного сквозного `Roundtrip`-контура (`PetScannerConfig` $\leftrightarrow$ `SceneBuilder` $\leftrightarrow$ `PetScanner` $\leftrightarrow$ `SceneExporter`) с иерархией секторов, детекторных блоков и матриц кристаллов `LSO`/`LYSO`/`BGO`.
+2. **Тракт совпадений (`CoincidenceSorter`) и TOF в конвейере Digitizer:**
+   * Поверх глобального временного потока вспышек реализовать отбор совпадений в окне $2\tau$, окно задержанных совпадений (*Delayed Window*), политики кратных событий (*multiples*), временное размытие `TOF` ($\text{CRT}$) и точную классификацию линий ответа на **Trues**, **Scatters**, **Randoms** и **Prompt-gamma coincidences** по `root_id` и истории рассеяний.
+3. **Сквозная валидация по стандарту `NEMA NU 2-2018` (и `NEMA NU 4` для доклинических систем):**
+   * Верифицировать все 6 обязательных протоколов **NEMA NU 2-2018** против эталонных моделей **GATE PET**, **SimSET** и паспорта коммерческого ПЭТ/КТ-томографа: пространственное разрешение, абсолютную чувствительность, долю рассеяния (`SF`) и кривую эквивалентной шуму скорости счёта (**NECR** в 70-см фантоме), качество изображения (`IEC Image Quality`), точность коррекции потерь/случайных совпадений и разрешение времени пролёта (`TOF Resolution`).

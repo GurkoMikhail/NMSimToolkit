@@ -239,7 +239,7 @@ Zero-Allocation генерация первичных частиц напрям�
 * Источник с бесконечным периодом полураспада (`decay_constant = 0`).
 
 ### Критерий приемки
-Статистические тесты и тесты побитового досчета проходят; п. 24.1 закрыт; документация состояния досчета обновлена в [`docs/plans/simulation_resume_and_accumulation_plan.md`](../plans/simulation_resume_and_accumulation_plan.md) / `docs/core_architecture.md`.
+Статистические тесты и тесты побитового досчета проходят; п. 24.1 закрыт; документация состояния досчета обновлена в [`simulation_resume_and_accumulation_plan.md`](simulation_resume_and_accumulation_plan.md) / [`docs/core_architecture.md`](../core_architecture.md).
 
 ---
 

@@ -29,16 +29,33 @@
    * Синхронизация 3D Gizmo, панели инструментов и инспектора свойств (`PropertyInspector`).
 
 4. **[Архитектурный бэклог проекта (`architecture_backlog.md`)](architecture_backlog.md)**
-   * Реестр реализованных и отложенных архитектурных решений, планов оптимизации и долгосрочных улучшений (согласно Правилу №11 проекта).
+   * Реестр реализованных и отложенных архитектурных решений, планов оптимизации, межпакетных контрактов и дорожной карты физического развития и верификации.
+
+5. **[Фреймворк верификации, валидации и профилирования (`../verification/README.md`)](../verification/README.md)**
+   * Классификация независимости эталонов (`Типы A / B / C / D`), контроль групповой статистической ошибки Холма–Бонферрони и криптографическая паспортизация прогонов (`provenance`);
+   * **[Сводный отчет верификации физического ядра (`EXP-01`–`EXP-08`)](../verification/reports/physics/SUMMARY_REPORT.md)** — сверка сечений `NIST XCOM`, скачков `McMaster`, индикатрис `Hubbell`, каскадов релаксации `EADL` / `Krause`, трекинга Вудкока, факторов накопления `ANSI/ANS-6.4.3-1991` и генеалогии историй;
+   * **[Сводный отчет верификации коллиматоров и головки ОФЭКТ (`EXP-01`–`EXP-06`)](../verification/reports/collimators/SUMMARY_REPORT.md)** — покомпонентная сверка `Direct` vs `Parametric` коллиматоров и сквозная валидация головки GE Discovery NM/CT 670 по паспорту **NEMA NU-1**;
+   * **[Сводный отчет профилирования производительности (`PROFILING_REPORT.md`)](../verification/reports/profiling/PROFILING_REPORT.md)** — пофазное профилирование шага, микробенчмарки `M1..M7`, динамика размера батча и масштабируемость пула воркеров.
 
 ---
 
-## 🗂️ Проектные планы и отчеты (`plans/`)
+## 🗂️ Активные планы (`plans/`) и архив завершенных спецификаций (`archive_drafts/`)
 
-* **[`plans/project_review_plan.md`](plans/project_review_plan.md)** — План и матрица инвариантов комплексного 8-этапного архитектурного и физического аудита проекта.
-* **[`plans/project_review_report.md`](plans/project_review_report.md)** — Сводный отчет результатов аудита, карта консолидации доменных пакетов `tests/` и выполненная 5-фазная дорожная карта исправлений.
-* **[`plans/cross_sections_and_source_sampling_plan.md`](plans/cross_sections_and_source_sampling_plan.md)** — План реализации точных сечений NIST XCOM с краями поглощения, $\mathcal{O}(1)$ лог-индекса, выбора элемента-мишени по парциальным сечениям и генерации первичных частиц (Vose's Alias, `@njit`-инжектор, пуассоновский поток).
-* **[`plans/simulation_resume_and_accumulation_plan.md`](plans/simulation_resume_and_accumulation_plan.md)** — План механизма предварительного сканирования HDF5 и побитово идентичного досчёта симуляции (`Stateful Resume`).
-* **[`plans/composable_sources_and_secondary_radiation_plan.md`](plans/composable_sources_and_secondary_radiation_plan.md)** — Архитектурная спецификация и план перехода к композиционной модели источников (`SpatialDistribution` + `RadiationChannel` для $\gamma, \beta^\pm, \alpha$) и буферизованному вторичному источнику (`SecondarySource`, `SecondaryActivationBuffer`, `AtomicRelaxationBank`).
-* **[`plans/physics_core_refinement_plan.md`](plans/physics_core_refinement_plan.md)** — Пофазовый план оздоровления физического ядра по итогам ревью: точная суммарная мажоранта ВудКока, подоболочечные сечения `EPDL` и полный причинный каскад релаксации $K \to L \to M \to N$, LIFO-буфер вторичных частиц, генеалогия историй в `HistoryAssemblerHandler`, ленивая загрузка БД и точечные оптимизации без потери читаемости.
+* Каталог **`plans/`** зарезервирован исключительно для рабочих спецификаций текущих незавершенных задач.
+* Каталог **`archive_drafts/`** хранит историю полностью реализованных архитектурных планов, отчетов ревью и технических спецификаций прошлых итераций:
+  * **Аудит и архитектура метаданных / I/O:**
+    * [`archive_drafts/project_review_plan.md`](archive_drafts/project_review_plan.md) и [`archive_drafts/project_review_report.md`](archive_drafts/project_review_report.md) — план и сводный отчет 8-этапного комплексного аудита кодовой базы и 5-фазного рефакторинга.
+    * [`archive_drafts/protocol_sweep_bindings_and_scene_integrity_plan.md`](archive_drafts/protocol_sweep_bindings_and_scene_integrity_plan.md) — унификация протоколов `StepAndShoot`/`CustomSweep`, `Property Binding` и целостности сериализации сцены.
+    * [`archive_drafts/handoff_spec_metadata_architecture.md`](archive_drafts/handoff_spec_metadata_architecture.md), [`archive_drafts/metadata_specialization_plan.md`](archive_drafts/metadata_specialization_plan.md) и [`archive_drafts/metadata_feedback.md`](archive_drafts/metadata_feedback.md) — изоляция провайдеров метаданных `ProcedureMetadataCollector` и отказ от нулевых fallback-атрибутов в HDF5.
+    * [`archive_drafts/data_manager_write_buffer_plan.md`](archive_drafts/data_manager_write_buffer_plan.md) — буферизация записи целыми чанками HDF5 (`DatasetWriteBuffer`, `data_manager.buffer_size`).
+    * [`archive_drafts/simulation_resume_and_accumulation_plan.md`](archive_drafts/simulation_resume_and_accumulation_plan.md) — предварительная инспекция HDF5 и побитово воспроизводимый досчет симуляций (`Stateful Resume`).
+  * **Физическое ядро, источники и верификация:**
+    * [`archive_drafts/cross_sections_and_source_sampling_plan.md`](archive_drafts/cross_sections_and_source_sampling_plan.md) — таблицы `NIST XCOM v3.1` с краями поглощения, $\mathcal{O}(1)$ лог-индекс, выбор элемента-мишени `ElementCSR`, таблицы Воза и пуассоновский поток распадов.
+    * [`archive_drafts/composable_sources_and_secondary_radiation_plan.md`](archive_drafts/composable_sources_and_secondary_radiation_plan.md) — композиционная модель `Source` и архитектура вторичного излучения (`SecondarySource`, `AtomicRelaxationBank`).
+    * [`archive_drafts/physics_core_refinement_plan.md`](archive_drafts/physics_core_refinement_plan.md) — точная мажоранта Вудкока, подоболочечные доли `EPDL2017`, полный DFS-каскад `EADL` ($K \to L \to M \to N$) и генеалогия историй.
+    * [`archive_drafts/verification_framework_and_collimators_plan.md`](archive_drafts/verification_framework_and_collimators_plan.md), [`archive_drafts/physics_verification_suite_plan.md`](archive_drafts/physics_verification_suite_plan.md) и [`archive_drafts/secondary_radiation_and_genealogy_verification_plan.md`](archive_drafts/secondary_radiation_and_genealogy_verification_plan.md) — спецификации пакетов верификации коллиматоров (`EXP-01..06`) и физического ядра (`EXP-01..08`).
+    * [`archive_drafts/profiling_and_bottleneck_analysis_plan.md`](archive_drafts/profiling_and_bottleneck_analysis_plan.md) — архитектура профилировочного стенда `verification/profiling/`.
+  * **Графический интерфейс и производительность 3D-вьюпорта:**
+    * [`archive_drafts/property_inspector_decomposition_plan.md`](archive_drafts/property_inspector_decomposition_plan.md) — декомпозиция `PropertyInspector` на модульный реестр секций `BaseInspectorSection`.
+    * [`archive_drafts/viewport_kinematics_performance_plan.md`](archive_drafts/viewport_kinematics_performance_plan.md) — коалесцирующий рендеринг, иерархия `vtkTransform` и устранение обратных петель синхронизации в 3D-вьюпорте.
 
