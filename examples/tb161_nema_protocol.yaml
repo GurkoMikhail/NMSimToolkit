@@ -36,7 +36,7 @@ scene:
       voxel_size: 4.2 mm
       transformations:
         - type: rotate
-          alpha: 90 deg
+          alpha: 270 deg
       distribution:
         format: raw
         path: phantoms/nema/anema_voxel_size_4.2_mm.dat
